@@ -8,7 +8,7 @@ import scala.concurrent.duration.FiniteDuration
 
 import kyo.*
 
-import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.streams.{ChunkFold, ChunkSource, StreamBridge, Streamable}
 
 type KIO[A]     = A < (Async & Abort[Throwable])
 type KStream[A] = Stream[A, Async & Abort[Throwable]]
@@ -25,8 +25,8 @@ final case class KyoStreamable[A](emitTag: Tag[Emit[Chunk[A]]]) extends Streamab
 private object KyoEffect extends AsyncEffect[KIO]:
   def pure[A](a: A): KIO[A]                             = a
   def delay[A](a: => A): KIO[A]                         = Sync.defer(failing(a))
-  def map[A, B](fa: KIO[A])(f: A => B): KIO[B]          = fa.map(a => failing(f(a)))
-  def flatMap[A, B](fa: KIO[A])(f: A => KIO[B]): KIO[B] = fa.map(a => failing(f(a)))
+  def map[A, B](fa: KIO[A])(f: A => B): KIO[B]          = Sync.defer(fa.map(a => failing(f(a))))
+  def flatMap[A, B](fa: KIO[A])(f: A => KIO[B]): KIO[B] = Sync.defer(fa.map(a => failing(f(a))))
   def raiseError[A](error: Throwable): KIO[A]           = Abort.fail(error)
   override def suspend[A](fa: => KIO[A]): KIO[A]        = Sync.defer(failing(fa))
   override def monotonic: KIO[FiniteDuration]           = Clock.nowMonotonic.map(now => FiniteDuration(now.toNanos, TimeUnit.NANOSECONDS))
@@ -41,7 +41,9 @@ private object KyoEffect extends AsyncEffect[KIO]:
       }
     }
 
-  def handleErrorWith[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] =
+  def handleErrorWith[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] = Sync.defer(recovering(fa)(f))
+
+  private def recovering[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] =
     Abort.recover[Throwable](
       error => failing(f(error)),
       {
@@ -51,29 +53,44 @@ private object KyoEffect extends AsyncEffect[KIO]:
     )(fa)
 
   def race[A, B](first: KIO[A], second: KIO[B]): KIO[Either[A, B]] =
-    Async.raceFirst[Throwable, Either[A, B], Any](List[KIO[Either[A, B]]](map(first)(Left(_)), map(second)(Right(_))))
+    val sides = flatMap(started(first))(one => map(started(second))(other => (one, other)))
+    bracketCase(sides) { (one, other) =>
+      val firstEnded = CompletableFuture[Boolean]()
+      for
+        _       <- one.onEnd(firstEnded.complete(true): Unit)
+        _       <- other.onEnd(firstEnded.complete(false): Unit)
+        isFirst <- fromCompletableFuture(firstEnded)
+        result  <- if isFirst then map(one.join)(Left(_)) else map(other.join)(Right(_))
+      yield result
+    } { case ((one, other), _) =>
+      one.interrupt.andThen(other.interrupt).andThen(one.cancel).andThen(other.cancel)
+    }
 
   def fromCompletableFuture[A](future: => CompletableFuture[A]): KIO[A] =
     suspend {
       val started = future
-      handleErrorWith(Sync.ensure(Sync.defer(started.cancel(true): Unit))(Async.fromCompletableFuture(started))) { error =>
+      recovering(Sync.ensure(Sync.defer(if !started.isDone then started.cancel(true): Unit))(Async.fromCompletableFuture(started))) { error =>
         raiseError(FutureFailure.cause(error))
       }
     }
 
-  def start[A](fa: KIO[A]): KIO[runtime4s.Fiber[KIO, A]] =
+  def start[A](fa: KIO[A]): KIO[runtime4s.Fiber[KIO, A]] = started(fa)
+
+  private def started[A](fa: KIO[A]): KIO[Started[A]] =
     Sync.defer {
       val claim = Claim()
-      kyo.Fiber.initUnscoped[Throwable, A, Any, Any](claim.interruptible(fa)).map { fiber =>
-        new runtime4s.Fiber[KIO, A]:
-          def cancel: KIO[Unit] = fiber.interruptAwait.andThen(claim.ended)
-          def join: KIO[A]      =
-            fiber.getResult.map {
-              case Result.Panic(_: Interrupted) => raiseError(CancellationException("the fiber was canceled"))
-              case result                       => Abort.get(result)
-            }
-      }
+      kyo.Fiber.initUnscoped[Throwable, A, Any, Any](claim.interruptible(fa)).map(Started(_, claim))
     }
+
+  private final class Started[A](fiber: kyo.Fiber[A, Abort[Throwable]], claim: Claim) extends runtime4s.Fiber[KIO, A]:
+    def interrupt: KIO[Unit]              = fiber.interrupt.unit
+    def onEnd(action: => Unit): KIO[Unit] = fiber.onComplete(_ => Sync.defer(action))
+    def cancel: KIO[Unit]                 = fiber.interruptAwait.andThen(claim.ended)
+    def join: KIO[A]                      =
+      fiber.uninterruptible.map(_.getResult).map {
+        case Result.Panic(_: Interrupted) => raiseError(CancellationException("the fiber was canceled"))
+        case result                       => Abort.get(result)
+      }
 
   def uncancelable[A](fa: KIO[A]): KIO[A] =
     Sync.defer {
@@ -111,20 +128,27 @@ private object KyoEffect extends AsyncEffect[KIO]:
 
   def bracketCase[A, B](acquire: KIO[A])(use: A => KIO[B])(release: (A, ExitCase) => KIO[Unit]): KIO[B] =
     Sync.defer {
-      val claim    = Claim()
-      val acquired = AtomicReference[Maybe[A]](Absent)
-      val owned    = map(acquire) { resource =>
-        acquired.set(Present(resource))
-        resource
-      }
-      guaranteeCase(flatMap(claim.uninterruptible(owned))(use)) { exitCase =>
-        flatMap(claim.ended) { _ =>
-          acquired.get match
-            case Present(resource) => release(resource, exitCase)
-            case Absent            => unit
-        }
-      }
+      val owned = Owned(acquire)
+      guaranteeCase(flatMap(owned.acquire)(use))(exitCase => owned.release(release(_, exitCase)))
     }
+
+  final class Owned[A](resource: KIO[A]):
+    private val claim    = Claim()
+    private val acquired = AtomicReference[Maybe[A]](Absent)
+
+    def acquire: KIO[A] =
+      claim.uninterruptible(resource.map { value =>
+        acquired.set(Present(value))
+        value
+      })
+
+    def release(close: A => KIO[Unit]): KIO[Unit] =
+      flatMap(claim.ended) { _ =>
+        acquired.get match
+          case Present(value) => close(value)
+          case Absent         => unit
+      }
+  end Owned
 
   private final class Claim:
     private val claimed = AtomicBoolean(false)
@@ -166,6 +190,7 @@ private object KyoEffect extends AsyncEffect[KIO]:
     catch case NonFatal(error) => Abort.fail(error)
 
 private object KyoStreamBridge extends StreamBridge[KIO, KStream]:
+  private given AsyncEffect[KIO] = KyoEffect
 
   private def tagOf[A](evidence: Streamable[KStream, A]): Tag[Emit[Chunk[A]]] =
     evidence match
@@ -179,28 +204,20 @@ private object KyoStreamBridge extends StreamBridge[KIO, KStream]:
     val tag                   = tagOf(evidence)
     given Tag[Emit[Chunk[A]]] = tag
 
-    val opened = Sync.defer {
-      val ended = AtomicReference[ExitCase](ExitCase.Succeeded)
-
-      def pulling(resource: R): KIO[Option[IndexedSeq[A]]] =
-        KyoEffect.suspend {
-          ended.set(ExitCase.Canceled)
-          pull(resource)
-        }
-
-      Scope.acquireRelease(acquire)(resource => release(resource, ended.get)).map { resource =>
-        Stream[A, Async & Abort[Throwable]] {
-          Loop.foreach {
-            Abort.run[Throwable](pulling(resource)).map { result =>
-              ended.set(KyoEffect.exitCaseOf(result))
-              result match
-                case Result.Success(Some(chunk)) => Emit.valueWith(Chunk.from(chunk))(Loop.continue)
-                case Result.Success(None)        => Loop.done
-                case failed                      => Abort.get(failed).map(_ => Loop.done)
-            }
+    def reading(source: ChunkSource[KIO, R, A]): KStream[A] =
+      Stream {
+        Loop.foreach {
+          source.next.map {
+            case Some(chunk) if chunk.isEmpty => Loop.continue
+            case Some(chunk)                  => Emit.valueWith(Chunk.from(chunk))(Loop.continue)
+            case None                         => Loop.done
           }
         }
       }
+
+    val opened = Sync.defer {
+      val owned = KyoEffect.Owned(acquire.map(ChunkSource(_, release, pull)))
+      Scope.ensure(owned.release(_.abandon)).andThen(owned.acquire).map(reading)
     }
 
     Stream.unwrap(opened).handle(Scope.run)
@@ -210,10 +227,7 @@ private object KyoStreamBridge extends StreamBridge[KIO, KStream]:
     val tag                   = tagOf(evidence)
     given Tag[Emit[Chunk[A]]] = tag
 
-    Sync.defer {
-      val done = AtomicReference(initial)
-      elements
-        .rechunk(chunkSize)
-        .foreachChunk(chunk => KyoEffect.suspend(step(done.get, chunk.toVector)).map(done.set))
-        .andThen(done.get)
+    KyoEffect.suspend {
+      val folded = ChunkFold(chunkSize, initial)(step)
+      elements.foreachChunk(chunk => folded.add(chunk.toVector)).andThen(folded.finish)
     }

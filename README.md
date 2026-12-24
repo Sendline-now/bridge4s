@@ -157,6 +157,8 @@ and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
 * **On ox there is no effect value.** Passing `Direct[A]` to `map` runs it. Loop with `tailRecM`, `forever` or
   `foreach`, because recursion through `flatMap` uses the stack.
 * **rapid on Java 17 notices a slow future late,** by up to 50 ms. On Java 21 it does not.
+* **Native rapid streams stop late.** `take(n)` waits for one more element, and a `flatMap` of streams that stops early
+  leaves inner sources open. `foldChunks` has neither problem.
 * **Kyo is a release candidate,** so `runtime4s-kyo` may break with any of its versions.
 
 ## Requirements

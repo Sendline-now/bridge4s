@@ -17,8 +17,9 @@ final class OxSpec extends StreamBehavior[Direct, DirectFlow]:
     Thread.ofVirtual().start(() => promise.complete(Try(supervised(fa))): Unit): Unit
     promise.future
 
-  protected def toList(stream: DirectFlow[Int]): Direct[List[Int]]           = stream.runToList()
-  protected def take(stream: DirectFlow[Int], count: Int): Direct[List[Int]] = stream.take(count).runToList()
+  protected def toList(stream: DirectFlow[Int]): Direct[List[Int]]                          = stream.runToList()
+  protected def take(stream: DirectFlow[Int], count: Int): Direct[List[Int]]                = stream.take(count).runToList()
+  protected def nested(stream: DirectFlow[Int])(f: Int => DirectFlow[Int]): DirectFlow[Int] = stream.flatMap(f(_))
 
   "ox" should {
     "read as plain code inside a scope, and not compile outside one" in {

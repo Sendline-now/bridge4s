@@ -12,7 +12,8 @@ Use JDK 25 and `sbt 2.1.4`.
 - Compile with `sbt "Test/compile"`.
 - Test with `sbt "testOnly *"`. This includes the check that each code block of the README is a compiled example.
 - Format with `sbt "scalafmtAll; scalafmtSbt"`.
-- Check the next source level with `sbt 'set every sourceLevel := "future"; Test/compile'`.
+- Check the next Scala release with
+  `sbt 'set every scalaVersion := Dependencies.Versions.scala3Next; set every sourceLevel := "future"; Test/compile'`.
 - Run `sbt mimaReportBinaryIssues` and `sbt checkVulnerabilities`. The latter queries OSV for external dependencies.
 - Set `RUNTIME4S_TEST_JAVA_HOME` to run the tests on an older JVM. The build reads it when it loads, so run
   `sbt shutdown` before you change it. See [compatibility](COMPATIBILITY.md) for the modules each JVM can run.
