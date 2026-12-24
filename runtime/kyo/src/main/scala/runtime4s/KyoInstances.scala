@@ -123,7 +123,7 @@ private object KyoEffect extends AsyncEffect[KIO]:
     private val settled = CompletableFuture[Unit]()
 
     def interruptible[A](fa: KIO[A]): KIO[A] =
-      claiming(guaranteeCase(fa)(_ => settling))
+      guaranteeCase(claiming(fa))(_ => settling)
 
     def uninterruptible[A](fa: KIO[A]): KIO[A] =
       Async.uninterruptible(claiming(Abort.run[Throwable](fa).map(result => settling.andThen(Abort.get(result)))))

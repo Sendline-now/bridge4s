@@ -139,7 +139,7 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       val released = AtomicInteger(0)
       val used     =
         F.bracketCase(F.delay(acquired.incrementAndGet()))(_ => F.sleep(1.minute))((_, _) => F.delay(released.incrementAndGet(): Unit))
-      for _ <- run(F.foreach(1 to 500) { n =>
+      for _ <- run(F.foreach(1 to 2000) { n =>
                  for
                    fiber <- F.start(used)
                    _     <- F.whenA(n % 3 == 0)(F.sleep(1.milli))
