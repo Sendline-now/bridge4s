@@ -37,6 +37,19 @@ lazy val sourceLevel = settingKey[String]("Scala -source level the build compile
 
 lazy val bytecode = settingKey[Int]("Java version the published classes run on")
 
+lazy val checkVulnerabilities = taskKey[Unit]("ask osv.dev about every dependency the published modules bring in")
+
+lazy val publishedDependencies = Def.task {
+  val modules = update.value.configuration(ConfigRef("runtime")).toSeq.flatMap(_.modules).filterNot(_.evicted).map(_.module)
+  val own     = organization.value
+
+  if ((publish / skip).value) Nil
+  else
+    modules
+      .filterNot(module => module.organization == own)
+      .map(module => Vulnerabilities.Coordinates(s"${module.organization}:${module.name}", module.revision))
+}
+
 lazy val commonSettings = olderJdkSettings ++ Seq(
   organization           := "now.sendline",
   organizationName       := "Sendline",
@@ -132,9 +145,27 @@ lazy val ox = module("ox", "runtime/ox")
   .settings(bytecode := 21, libraryDependencies += Dependencies.Ox.core)
   .dependsOn(core, behavior % Test)
 
+lazy val examples = module("examples", "examples")
+  .settings(unpublished)
+  .settings(
+    bytecode := 21,
+    libraryDependencies ++= Seq(Dependencies.Cats.effect, Dependencies.Testing.scalatest % Test),
+  )
+  .dependsOn(fs2, zio, ox)
+
 lazy val root = project
   .in(file("."))
   .settings(commonSettings)
   .settings(unpublished)
-  .settings(name := "runtime4s")
-  .aggregate(core, behavior, cats, fs2, zio, zioStreams, kyo, rapid, ox)
+  .settings(
+    name                 := "runtime4s",
+    checkVulnerabilities := Def.uncached {
+      val artifacts = publishedDependencies.all(ScopeFilter(inAggregates(ThisProject))).value.flatten.distinct
+      val found     = Vulnerabilities.of(artifacts)
+
+      found.foreach { case (artifact, advisories) => streams.value.log.error(s"$artifact: ${advisories.mkString(", ")}") }
+      if (found.nonEmpty) sys.error(s"${found.size} of ${artifacts.size} dependencies have known vulnerabilities")
+      streams.value.log.info(s"${artifacts.size} dependencies, no known vulnerabilities")
+    },
+  )
+  .aggregate(core, behavior, cats, fs2, zio, zioStreams, kyo, rapid, ox, examples)

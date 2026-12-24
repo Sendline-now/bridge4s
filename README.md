@@ -1,10 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logos/runtime4s-dark.svg">
+    <img src="logos/runtime4s-light.svg" alt="runtime4s" height="96">
+  </picture>
+</p>
+
 # runtime4s
 
-One interface for cats-effect, ZIO, Kyo, rapid and ox.
+One interface for cats-effect, ZIO, Kyo, rapid and ox, with their streams. It is for authors of Scala 3 libraries:
+write the library once, and its users run it on the runtime they already have.
 
-runtime4s is for authors of Scala 3 libraries. Write the library once against `Effect`, `AsyncEffect` and `StreamBridge`, and its users run it on the runtime they already have. Applications do not need it: use your runtime directly.
+Applications do not need it: use your runtime directly.
 
-> Work in progress, nothing is published yet.
+[![CI](https://github.com/sendline-now/runtime4s/actions/workflows/ci.yml/badge.svg)](https://github.com/sendline-now/runtime4s/actions/workflows/ci.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/now.sendline/runtime4s-core_3?color=blue)](https://central.sonatype.com/search?q=runtime4s)
+[![Scala 3](https://img.shields.io/badge/Scala-3-blue)](https://www.scala-lang.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
 ## Modules
 
@@ -19,11 +30,19 @@ runtime4s is for authors of Scala 3 libraries. Write the library once against `E
 | `runtime4s-rapid` | `rapid.Task` | `rapid.Stream` | 17 |
 | `runtime4s-ox` | `Direct[A] = Ox ?=> A` | `ox.flow.Flow` | 21 |
 
-fs2 and ZIO Streams are separate modules because they are separate dependencies. Kyo, rapid and ox bring their own streams.
+fs2 and ZIO Streams are separate modules because they are separate dependencies. Kyo, rapid and ox bring their own
+streams.
 
-## A library
+## Write a library
 
-It depends on `runtime4s-core` only:
+The library depends on the core only:
+
+```scala
+libraryDependencies += "now.sendline" %% "runtime4s-core" % "0.1.0"
+```
+
+Ask for `Effect[F]` to describe work, or for `AsyncEffect[F]` when it has to sleep, race, start a fiber, wait for a
+`CompletableFuture` or call code that blocks a thread.
 
 ```scala
 import scala.concurrent.duration.*
@@ -41,26 +60,36 @@ final class Retry[F[*]](attempts: Int, pause: FiniteDuration)(using F: AsyncEffe
     }
 ```
 
-## An application
+## Use it on a runtime
 
-It adds the module of its runtime and imports the instances:
+An application adds the module of its runtime and imports the instances. On cats-effect that is `runtime4s-cats`:
 
 ```scala
+import scala.concurrent.duration.*
+
 import cats.effect.IO
+
 import runtime4s.CatsInstances.given
 
-val retry = Retry[IO](attempts = 3, pause = 100.millis)
-val page  = retry(IO.blocking(load()))
+object CatsRetry:
+  def page(load: IO[String]): IO[String] =
+    Retry[IO](attempts = 3, pause = 100.millis)(load)
 ```
 
-With ox the same library reads as plain code inside a scope:
+On ox, with `runtime4s-ox`, the same library takes plain code inside a scope:
 
 ```scala
+import scala.concurrent.duration.*
+
 import ox.supervised
+
 import runtime4s.Direct
+
 import runtime4s.OxInstances.given
 
-val page = supervised(Retry[Direct](attempts = 3, pause = 100.millis)(load()))
+object OxRetry:
+  def page(load: () => String): String =
+    supervised(Retry[Direct](attempts = 3, pause = 100.millis)(load()))
 ```
 
 | Runtime | Import |
@@ -73,11 +102,74 @@ val page = supervised(Retry[Direct](attempts = 3, pause = 100.millis)(load()))
 | rapid | `runtime4s.RapidInstances.given` |
 | ox | `runtime4s.OxInstances.given` |
 
-A library can also re-export them, so its users see one import: every object above has a trait of the same name to extend.
+## Streams
+
+`StreamBridge` makes a stream from a source that is opened, pulled for chunks and closed, and reads a stream in
+chunks. This one loads pages until the first empty one:
+
+```scala
+import java.util.concurrent.atomic.AtomicInteger
+
+import runtime4s.Effect
+import runtime4s.streams.{StreamBridge, Streamable}
+
+final class Pages[F[*], S[*]](using F: Effect[F], streams: StreamBridge[F, S]):
+  def rows[A](load: Int => F[Vector[A]])(using Streamable[S, A]): S[A] =
+    streams.unfoldChunks(F.delay(AtomicInteger(0)))((_, _) => F.unit) { page =>
+      F.map(F.suspend(load(page.getAndIncrement())))(rows => Option.when(rows.nonEmpty)(rows))
+    }
+```
+
+```scala
+import fs2.Stream
+import cats.effect.IO
+
+import runtime4s.Fs2Stream
+
+import runtime4s.Fs2Instances.given
+
+object Fs2Pages:
+  def names(load: Int => IO[Vector[String]]): Stream[IO, String] =
+    Pages[IO, Fs2Stream[IO]].rows(load)
+```
+
+## Give your users one import
+
+Every object with instances has a trait of the same name. Extend it in a module of your library, and its users never
+see runtime4s:
+
+```scala
+object MyLibrary:
+  type Effect[F[*]] = runtime4s.AsyncEffect[F]
+
+  object ZioInstances extends runtime4s.ZioInstances
+```
 
 ## What it promises
 
-The same suite of tests runs on every runtime. The promises, and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
+Cancellation, finalizers and errors behave the same on every runtime, and one suite of tests checks it. The promises,
+and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
+
+## Limitations
+
+* **No laws and no syntax.** This is not a replacement for the cats-effect type classes. It has the operations a client
+  library uses.
+* **On ox there is no effect value.** Passing `Direct[A]` to `map` runs it. Loop with `tailRecM`, `forever` or
+  `foreach`, because recursion through `flatMap` uses the stack.
+* **rapid on Java 17 notices a slow future late,** by up to 50 ms. On Java 21 it does not.
+* **Kyo is a release candidate,** so `runtime4s-kyo` may break with any of its versions.
+
+## Requirements
+
+Scala 3.9 or newer, and the Java version of the module. [COMPATIBILITY.md](COMPATIBILITY.md) lists the tested versions,
+[CHANGELOG.md](CHANGELOG.md) the changes. Every code block on this page is a
+[compiled source](examples/src/main/scala/runtime4s/examples).
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
+[Contributor Covenant](CODE_OF_CONDUCT.md). Report security issues as [SECURITY.md](SECURITY.md) says, not in a public
+issue.
 
 ## License
 

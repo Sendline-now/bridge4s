@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0, not released
+[Back to the README](README.md)
+
+## 0.1.0
 
 - `Effect` and `AsyncEffect` for cats-effect, ZIO, Kyo, rapid and ox.
 - `interruptible` and `blocking` in `AsyncEffect`, for code that blocks a thread.
