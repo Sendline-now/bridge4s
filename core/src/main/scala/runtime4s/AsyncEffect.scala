@@ -16,6 +16,9 @@ trait AsyncEffect[F[*]] extends Effect[F]:
   def race[A, B](first: F[A], second: F[B]): F[Either[A, B]]
   def start[A](fa: F[A]): F[Fiber[F, A]]
   def uncancelable[A](fa: F[A]): F[A]
+  def interruptible[A](body: => A): F[A]
+
+  def blocking[A](body: => A): F[A] = uncancelable(interruptible(body))
 
 object AsyncEffect:
   inline def apply[F[*]](using F: AsyncEffect[F]): F.type = F

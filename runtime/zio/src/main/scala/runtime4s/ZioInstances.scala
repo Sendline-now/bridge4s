@@ -27,6 +27,8 @@ private[runtime4s] object ZioEffect extends AsyncEffect[Task]:
   def sleep(duration: FiniteDuration): Task[Unit]                               = ZIO.sleep(Duration.fromScala(duration))
   def race[A, B](first: Task[A], second: Task[B]): Task[Either[A, B]]           = first.map(Left(_)).raceFirst(second.map(Right(_)))
   def uncancelable[A](fa: Task[A]): Task[A]                                     = ZIO.uninterruptible(fa)
+  def interruptible[A](body: => A): Task[A]                                     = ZIO.attemptBlockingInterrupt(body)
+  override def blocking[A](body: => A): Task[A]                                 = ZIO.attemptBlocking(body)
   def guaranteeCase[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
     ZIO.uninterruptibleMask(restore => finalized(restore(fa))(finalizer))
 

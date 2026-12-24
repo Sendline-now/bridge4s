@@ -4,9 +4,21 @@
 
 `Effect[F]` is what a library needs to describe work: values, errors, finalizers, clocks and loops. On cats-effect `Sync` is enough for it.
 
-`AsyncEffect[F]` adds what needs a scheduler: `sleep`, `race`, `start`, `uncancelable` and `fromCompletableFuture`. On cats-effect it takes `Async`.
+`AsyncEffect[F]` adds what needs a scheduler: `sleep`, `race`, `start`, `uncancelable`, `fromCompletableFuture` and calls that block, `blocking` and `interruptible`. On cats-effect it takes `Async`.
 
 Ask for the smaller one. It is not a replacement for cats-effect type classes: there are no laws, no `Applicative` hierarchy and no syntax. It has the operations a client library uses.
+
+## Calls that block
+
+`interruptible(body)` runs code that blocks where it may block. Canceling it interrupts the thread and waits until the body has ended, so a connection is never closed under a thread that still reads from it. `blocking(body)` is for code that must not be interrupted, such as closing that connection: canceling it waits for the body.
+
+cats-effect and ZIO have pools for this. rapid on Java 21 and ox run the body on the virtual thread they already have. Kyo, and rapid on Java 17, hand it to a shared pool of daemon threads that grows with the number of calls. A body that ignores interruption delays the cancellation until it ends.
+
+On Kyo the wait for a canceled body holds the thread that runs the finalizer. Waiting without a thread needs a `Scope` for every call, which cost about 80 µs each on a stream of small chunks.
+
+## An instance of your own
+
+`DelegatingEffect` passes every operation to another instance. Extend it to change a few of them, for example `sleep` and `monotonic` in a test with a clock of its own.
 
 ## Streams
 
@@ -26,10 +38,11 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 4. A finalizer runs once: after success, an error or a cancellation. If it fails after a success, its error is the result. If it fails after an error, its error is added to the first one as suppressed.
 5. `bracketCase` acquires without interruption, so what was acquired is always released.
 6. A failed future raises its cause, not a `CompletionException` or `ExecutionException`. Canceling the effect cancels the future.
-7. `race` returns the first result, whether a value or an error, and cancels the other side.
-8. `Fiber.cancel` returns after the finalizers of the fiber. `Fiber.join` of a canceled fiber raises a `CancellationException`.
-9. `tailRecM`, `forever` and `foreach` use constant stack and memory.
-10. A stream opens its source when it runs, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
+7. Canceling `interruptible` interrupts its body, canceling `blocking` does not, and both wait until the body has ended.
+8. `race` returns the first result, whether a value or an error, and cancels the other side.
+9. `Fiber.cancel` returns after the finalizers of the fiber. `Fiber.join` of a canceled fiber raises a `CancellationException`.
+10. `tailRecM`, `forever` and `foreach` use constant stack and memory.
+11. A stream opens its source when it runs, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
 
 ## Where runtimes differ
 
