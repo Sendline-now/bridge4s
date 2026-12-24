@@ -9,7 +9,7 @@ import scala.concurrent.duration.FiniteDuration
 import ox.flow.Flow
 import ox.{Ox, checkInterrupt, forkCancellable, forkUnsupervised, raceResult, unsupervised}
 
-import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.streams.{ChunkFold, StreamBridge, Streamable}
 
 type Direct[A]     = Ox ?=> A
 type DirectFlow[A] = Ox ?=> Flow[A]
@@ -133,4 +133,5 @@ private object OxStreamBridge extends StreamBridge[Direct, DirectFlow]:
   def foldChunks[A, B](elements: DirectFlow[A], chunkSize: Int, initial: B)(
       step: (B, IndexedSeq[A]) => Direct[B]
   )(using Streamable[DirectFlow, A]): Direct[B] =
+    ChunkFold.checkSize(chunkSize)
     elements.grouped(chunkSize).runFold(initial)((done, chunk) => step(done, chunk.toIndexedSeq))

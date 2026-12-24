@@ -8,10 +8,10 @@ import scala.util.control.NonFatal
 import scala.util.{Failure, Success, Try}
 import scala.concurrent.duration.FiniteDuration
 
-import rapid.task.{Pure, UnitTask}
+import rapid.task.{Pure, Taskable, UnitTask}
 import rapid.{Pull, Step, Stream, Task}
 
-import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.streams.{ChunkFold, ChunkSource, StreamBridge, Streamable}
 
 trait RapidInstances:
   given rapidEffect: AsyncEffect[Task]                = RapidEffect
@@ -192,15 +192,20 @@ private object RapidEffect extends AsyncEffect[Task]:
   end awaitThroughInterrupts
 
 private object RapidStreamBridge extends StreamBridge[Task, Stream]:
+  private given AsyncEffect[Task] = RapidEffect
+
+  private final class Closing(source: ChunkSource[Task, ?, ?]) extends Taskable[Unit]:
+    def toTask: Task[Unit] = RapidEffect.uncancelable(source.abandon)
 
   def unfoldChunks[R, A](
       acquire: Task[R]
   )(release: (R, ExitCase) => Task[Unit])(pull: R => Task[Option[IndexedSeq[A]]])(using Streamable[Stream, A]): Stream[A] =
     Stream(RapidEffect.uncancelable(acquire).map { resource =>
+      val source          = ChunkSource(resource, release, pull)
+      val closing         = Closing(source)
       var chunk           = IndexedSeq.empty[A]
       var position        = 0
       var ended           = false
-      var exitCase        = ExitCase.Succeeded
       def next(): Step[A] =
         if position < chunk.length
         then
@@ -208,28 +213,54 @@ private object RapidStreamBridge extends StreamBridge[Task, Stream]:
           Step.Emit(chunk(position - 1))
         else Step.Skip
 
+      val pulled = source.next.map {
+        case Some(more) =>
+          chunk = more
+          position = 0
+          next()
+        case None       =>
+          ended = true
+          Step.Stop
+      }.handleError { error =>
+        ended = true
+        closing.flatMap(_ => Task.error(error))
+      }
+
       val step = Task.defer {
         if position < chunk.length then Task.pure(next())
         else if ended then Task.pure(Step.Stop)
-        else
-          Task.defer(pull(resource)).attempt.flatMap {
-            case Success(Some(pulled)) =>
-              chunk = pulled
-              position = 0
-              Task.pure(next())
-            case Success(None)         =>
-              ended = true
-              Task.pure(Step.Stop)
-            case Failure(error)        =>
-              ended = true
-              exitCase = RapidEffect.exitCaseOf(error)
-              Task.error(error)
-          }
+        else pulled
       }
 
-      Pull(step, RapidEffect.uncancelable(Task.defer(release(resource, exitCase))))
+      Pull(step, closing)
     })
   end unfoldChunks
 
   def foldChunks[A, B](elements: Stream[A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => Task[B])(using Streamable[Stream, A]): Task[B] =
-    Task.defer(elements.chunk(chunkSize).fold(initial)((done, chunk) => step(done, chunk)))
+    Task.defer {
+      ChunkFold.checkSize(chunkSize)
+      Stream.task(elements.chunk(chunkSize)).flatMap { root =>
+        @volatile var inner = List.empty[Pull[Vector[A]]]
+
+        def folding(done: B): Task[B] =
+          inner.headOption.getOrElse(root).pull.flatMap {
+            case Step.Emit(chunk)           => step(done, chunk).flatMap(folding)
+            case Step.Skip                  => folding(done)
+            case Step.Concat(pull)          =>
+              inner = pull :: inner
+              folding(done)
+            case Step.Stop if inner.isEmpty => Task.pure(done)
+            case Step.Stop                  =>
+              inner = inner.tail
+              folding(done)
+          }
+
+        def closeAll: Task[Unit] =
+          inner.map(_.close).collect { case closing: Closing => closing }.foldRight(root.close) { (closing, rest) =>
+            RapidEffect.guarantee(closing)(rest)
+          }
+
+        RapidEffect.guaranteeCase(folding(initial))(_ => closeAll)
+      }
+    }
+  end foldChunks

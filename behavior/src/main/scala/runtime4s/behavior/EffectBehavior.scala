@@ -36,6 +36,32 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
       yield (first, second) shouldBe (2, 4)
     }
 
+    "call no function given to it until it runs, whatever it starts from" in {
+      val boom  = Boom()
+      val calls = AtomicInteger(0)
+
+      def call: F[Int] = F.pure(calls.incrementAndGet())
+
+      val programs = List[F[Int]](
+        F.map(F.pure(1))(_ => calls.incrementAndGet()),
+        F.flatMap(F.pure(1))(_ => call),
+        F.flatMap(F.map(F.pure(1))(_ + 1))(_ => call),
+        F.handleErrorWith(F.raiseError[Int](boom))(_ => call),
+        F.flatMap(F.attempt(F.raiseError[Int](boom)))(_ => call),
+        F.flatMap(F.guaranteeCase(F.pure(1))(_ => F.void(call)))(_ => F.pure(1)),
+        F.bracketCase(F.pure(1))(_ => call)((_, _) => F.unit),
+        F.tailRecM(1)(_ => F.map(call)(Right(_))),
+        F.map(F.whenA(true)(F.void(call)))(_ => 1),
+        F.map(F.foreach(List(1))(_ => F.void(call)))(_ => 1),
+      )
+
+      calls.get shouldBe 0
+      for
+        _ <- programs.foldLeft(Future.unit)((before, program) => before.flatMap(_ => run(program)).map(_ => ()))
+        _ <- programs.foldLeft(Future.unit)((before, program) => before.flatMap(_ => run(program)).map(_ => ()))
+      yield calls.get shouldBe programs.size * 2
+    }
+
     "raise what a function given to it throws" in {
       val boom = Boom()
       for

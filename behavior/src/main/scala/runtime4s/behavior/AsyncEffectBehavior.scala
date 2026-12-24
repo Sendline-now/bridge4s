@@ -1,6 +1,6 @@
 package runtime4s.behavior
 
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import java.util.concurrent.{CancellationException, CompletableFuture, CompletionException, CountDownLatch, TimeUnit}
 
 import scala.concurrent.duration.*
@@ -19,6 +19,30 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
   protected final def busy(duration: FiniteDuration): Unit =
     val until = System.nanoTime + duration.toNanos
     while System.nanoTime < until do Thread.onSpinWait()
+
+  private def note(steps: AtomicReference[List[String]], step: String): Unit = steps.updateAndGet(step :: _): Unit
+
+  private def closedEarly(call: (=> Unit) => F[Unit], cancels: Boolean): F[Boolean] =
+    F.suspend {
+      val entered = CompletableFuture[Unit]()
+      val ended   = AtomicBoolean(false)
+      val early   = AtomicBoolean(false)
+
+      val read = call {
+        entered.complete(()): Unit
+        try Thread.sleep(150)
+        finally
+          busy(100.millis)
+          ended.set(true)
+      }
+
+      val ready  = eventually(entered.isDone)
+      val other  = if cancels then F.sleep(1.minute) else ready
+      val racing = F.bracket(F.unit)(_ => F.void(F.race(read, other)))(_ => F.delay(early.set(!ended.get)))
+      val done   = if cancels then F.start(racing).flatMap(fiber => ready.flatMap(_ => fiber.cancel)) else racing
+
+      F.map(done)(_ => early.get)
+    }
 
   "An asynchronous effect" should {
     "sleep for the time given" in {
@@ -170,6 +194,57 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
         stopped.get.distinct shouldBe List(ExitCase.Canceled)
     }
 
+    "close a resource only after the loser of a race has ended" in {
+      for
+        interrupted <- run(closedEarly(F.interruptible, cancels = false))
+        waited      <- run(closedEarly(F.blocking, cancels = false))
+      yield (interrupted, waited) shouldBe (false, false)
+    }
+
+    "close a resource only after both sides of a canceled race have ended" in {
+      for
+        interrupted <- run(closedEarly(F.interruptible, cancels = true))
+        waited      <- run(closedEarly(F.blocking, cancels = true))
+      yield (interrupted, waited) shouldBe (false, false)
+    }
+
+    "wait for the finalizers of the loser before a race returns" in {
+      val steps = AtomicReference(List.empty[String])
+      val slow  = F.guaranteeCase(F.sleep(1.minute))(_ => F.map(F.sleep(100.millis))(_ => note(steps, "loser")))
+      for
+        _ <- run(F.map(F.race(F.sleep(50.millis), slow))(_ => note(steps, "race")))
+        _ <- run(F.map(F.race(slow, F.sleep(50.millis)))(_ => note(steps, "race")))
+      yield steps.get.reverse shouldBe List("loser", "race", "loser", "race")
+    }
+
+    "stop the loser of a race that is itself uncancelable" in {
+      for winner <- run(F.uncancelable(F.race(F.sleep(50.millis), F.sleep(1.minute))))
+      yield winner shouldBe Left(())
+    }
+
+    "run the finalizers of a canceled fiber from the inside out, one after another" in {
+      val steps = AtomicReference(List.empty[String])
+      val inner = F.guaranteeCase(F.sleep(1.minute))(_ => F.map(F.sleep(100.millis))(_ => note(steps, "inner")))
+      val outer = F.bracketCase(F.unit)(_ => inner)((_, _) => F.delay(note(steps, "outer")))
+      for _ <- run(for
+                 fiber <- F.start(outer)
+                 _     <- F.sleep(50.millis)
+                 _     <- fiber.cancel
+               yield ())
+      yield steps.get.reverse shouldBe List("inner", "outer")
+    }
+
+    "leave a fiber running when whoever joins it is canceled" in {
+      for value <- run(for
+                     fiber  <- F.start(F.map(F.sleep(200.millis))(_ => 1))
+                     joiner <- F.start(fiber.join)
+                     _      <- F.sleep(50.millis)
+                     _      <- joiner.cancel
+                     value  <- fiber.join
+                   yield value)
+      yield value shouldBe 1
+    }
+
     "stop both sides of a race that is canceled" in {
       val stopped = AtomicInteger(0)
       val slow    = F.guaranteeCase(F.sleep(1.minute))(_ => F.delay(stopped.incrementAndGet(): Unit))
@@ -300,14 +375,17 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
         meeting.countDown()
         meeting.await(20, TimeUnit.SECONDS)
       }
-      for met <- run(for
+      for all <- run(for
                    fibers <- F.tailRecM(List.empty[Fiber[F, Boolean]]) { started =>
                                if started.size == calls
                                then F.pure(Right(started))
                                else F.map(F.start(call))(fiber => Left(fiber :: started))
                              }
-                   _      <- F.foreach(fibers)(fiber => F.void(fiber.join))
-                 yield meeting.getCount)
-      yield met shouldBe 0
+                   met    <- F.tailRecM((fibers, true)) {
+                               case (Nil, met)           => F.pure(Right(met))
+                               case (fiber :: rest, met) => F.map(fiber.join)(joined => Left((rest, met && joined)))
+                             }
+                 yield met)
+      yield all shouldBe true
     }
   }

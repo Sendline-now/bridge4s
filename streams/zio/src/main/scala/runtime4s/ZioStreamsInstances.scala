@@ -3,7 +3,7 @@ package runtime4s
 import zio.stream.ZStream
 import zio.{Chunk, Task, ZIO}
 
-import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.streams.{ChunkFold, ChunkSource, StreamBridge, Streamable}
 
 type TaskStream[A] = ZStream[Any, Throwable, A]
 
@@ -14,15 +14,16 @@ trait ZioStreamsInstances extends ZioInstances:
 object ZioStreamsInstances extends ZioStreamsInstances
 
 private object ZioStreamBridge extends StreamBridge[Task, TaskStream]:
+  private given AsyncEffect[Task] = ZioEffect
 
   def unfoldChunks[R, A](
       acquire: Task[R]
   )(release: (R, ExitCase) => Task[Unit])(pull: R => Task[Option[IndexedSeq[A]]])(using Streamable[TaskStream, A]): TaskStream[A] =
     ZStream
-      .acquireReleaseExitWith(acquire)((resource, exit) => ZIO.suspend(release(resource, ZioEffect.exitCaseOf(exit))).orDie)
-      .flatMap { resource =>
+      .acquireReleaseExitWith(acquire.map(ChunkSource(_, release, pull)))((source, exit) => source.close(ZioEffect.exitCaseOf(exit)).orDie)
+      .flatMap { source =>
         ZStream.repeatZIOChunkOption {
-          ZIO.suspend(pull(resource)).mapError(Some(_)).flatMap {
+          source.next.mapError(Some(_)).flatMap {
             case Some(chunk) => ZIO.succeed(Chunk.fromIterable(chunk))
             case None        => ZIO.fail(None)
           }
@@ -30,4 +31,7 @@ private object ZioStreamBridge extends StreamBridge[Task, TaskStream]:
       }
 
   def foldChunks[A, B](elements: TaskStream[A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => Task[B])(using Streamable[TaskStream, A]): Task[B] =
-    elements.grouped(chunkSize).runFoldZIO(initial)((done, chunk) => ZIO.suspend(step(done, chunk)))
+    ZIO.suspend {
+      val folded = ChunkFold(chunkSize, initial)(step)
+      elements.runForeachChunk(folded.add) *> folded.finish
+    }

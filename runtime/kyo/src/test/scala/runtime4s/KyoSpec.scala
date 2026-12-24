@@ -18,8 +18,9 @@ final class KyoSpec extends StreamBehavior[KIO, KStream]:
   protected def run[A](fa: KIO[A]): Future[A] =
     Future(Sync.Unsafe.evalOrThrow(KyoApp.runAndBlock(Duration.fromScala(30.seconds))(fa)))
 
-  protected def toList(stream: KStream[Int]): KIO[List[Int]]           = stream.run.map(_.toList)
-  protected def take(stream: KStream[Int], count: Int): KIO[List[Int]] = stream.take(count).run.map(_.toList)
+  protected def toList(stream: KStream[Int]): KIO[List[Int]]                       = stream.run.map(_.toList)
+  protected def take(stream: KStream[Int], count: Int): KIO[List[Int]]             = stream.take(count).run.map(_.toList)
+  protected def nested(stream: KStream[Int])(f: Int => KStream[Int]): KStream[Int] = stream.flatMap(f)
 
   "Kyo" should {
     "fail, not panic, when a function given to it throws" in {

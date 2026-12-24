@@ -2,7 +2,7 @@ package runtime4s
 
 import scala.concurrent.Future
 
-import zio.{Runtime, Task, Unsafe, ZIO}
+import zio.{Cause, Runtime, Task, Unsafe, ZIO}
 
 import runtime4s.ZioInstances.given
 import runtime4s.behavior.AsyncEffectBehavior
@@ -20,6 +20,47 @@ final class ZioSpec extends AsyncEffectBehavior[Task]:
       yield
         exit.causeOption.flatMap(_.dieOption) shouldBe Some(boom)
         all shouldBe Left(boom)
+    }
+
+    "keep a defect that came with a failure" in {
+      val read   = Boom("read")
+      val close  = Boom("close")
+      val F      = Effect[Task]
+      val causes = List(Cause.fail(read) ++ Cause.die(close), Cause.fail(read) && Cause.die(close))
+      val exits  = causes.flatMap { cause =>
+        val task: Task[Int] = ZIO.refailCause(cause)
+        List(F.attempt(task).exit, F.handleErrorWith(task)(_ => ZIO.succeed(1)).exit).map(run(_))
+      }
+      Future.sequence(exits).map(_.map(_.causeOption.map(cause => (cause.failureOption, cause.dieOption)))).map {
+        _ shouldBe List.fill(4)(Some((Some(read), Some(close))))
+      }
+    }
+
+    "recover from a failure that interrupted its siblings" in {
+      val boom   = Boom()
+      val F      = AsyncEffect[Task]
+      val seen   = java.util.concurrent.atomic.AtomicReference[Option[ExitCase]](None)
+      val failed = (ZIO.sleep(zio.Duration.fromMillis(20)) *> ZIO.fail(boom)).zipPar(ZIO.never)
+      val died   = (ZIO.sleep(zio.Duration.fromMillis(20)) *> ZIO.die(boom)).zipPar(ZIO.never)
+      for
+        recovered <- run(F.attempt(F.guaranteeCase(failed)(exitCase => ZIO.succeed(seen.set(Some(exitCase))))))
+        joined    <- run(F.attempt(F.start(failed).flatMap(_.join)))
+        survived  <- run(F.attemptAll(died))
+      yield
+        List(recovered, joined, survived) shouldBe List.fill(3)(Left(boom))
+        seen.get shouldBe Some(ExitCase.Errored(boom))
+    }
+
+    "leave what a side of a race forked to the fiber around the race" in {
+      val finished = java.util.concurrent.atomic.AtomicInteger(0)
+      val forking  = (ZIO.sleep(zio.Duration.fromMillis(100)) *> ZIO.succeed(finished.incrementAndGet())).fork
+      for _ <- run(AsyncEffect[Task].race(forking, ZIO.never) *> eventually(finished.get == 1))
+      yield finished.get shouldBe 1
+    }
+
+    "keep what the winner of a race set in a FiberRef" in {
+      val racing = ZIO.scoped(zio.FiberRef.make(0).flatMap(ref => AsyncEffect[Task].race(ref.set(1), ZIO.never) *> ref.get))
+      run(racing).map(_ shouldBe 1)
     }
 
     "show a defect to a finalizer as an error" in {

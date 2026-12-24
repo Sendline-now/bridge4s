@@ -14,6 +14,9 @@ Ask for the smaller one. It is not a replacement for cats-effect type classes: t
 
 cats-effect and ZIO have pools for this. rapid on Java 21 and ox run the body on the virtual thread they already have. Kyo, and rapid on Java 17, hand it to a shared pool of daemon threads that grows with the number of calls. A body that ignores interruption delays the cancellation until it ends.
 
+Let an `InterruptedException` out of the body. On ox, and on rapid with Java 21, the body runs on the thread of the effect
+itself, so a body that catches it and returns a value has swallowed the cancellation, and the effect goes on.
+
 On Kyo the wait for a canceled body holds the thread that runs the finalizer. Waiting without a thread needs a `Scope` for every call, which cost about 80 µs each on a stream of small chunks.
 
 ## An instance of your own
@@ -24,6 +27,11 @@ On Kyo the wait for a canceled body holds the thread that runs the finalizer. Wa
 
 `StreamBridge[F, S]` has two operations. `unfoldChunks` makes a stream from a source that is opened, pulled for chunks and closed. `foldChunks` reads a stream in chunks of a given size. They are enough for a cursor, a paged query and a bulk write.
 
+`foldChunks` calls its step with a full chunk as soon as it has one, before the next pull. What is left goes to the step
+only when the stream ends normally: after an error or a cancellation it is dropped, so a failed read never writes a
+partial chunk. Steps that have run are not undone. Empty chunks of a source are skipped. A chunk size below one is an
+`IllegalArgumentException`, raised before the source is opened.
+
 `Streamable[S, A]` is evidence that elements of type `A` can be streamed. It carries nothing on four runtimes. Kyo needs a `Tag` of the element type, which can only be derived where that type is known, so a generic library asks its caller for a `Streamable`.
 
 The interface is in `runtime4s-core`: it is small, and every library needs the core anyway.
@@ -32,23 +40,32 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 
 `behavior/` holds one suite, and every runtime passes it.
 
-1. Building an effect runs nothing. A `CompletableFuture` is created when the effect runs, and again on each run.
+1. Building an effect runs nothing, and calls no function given to it, not even over `pure`. A `CompletableFuture` is created when the effect runs, and again on each run.
 2. An exception thrown by a function given to `map`, `flatMap`, `suspend`, `handleErrorWith` or `bracketCase` becomes an error of the effect.
-3. `handleErrorWith`, `attempt` and `attemptAll` never see a cancellation.
+3. `handleErrorWith`, `attempt` and `attemptAll` never see the cancellation of their own fiber.
 4. A finalizer runs once: after success, an error or a cancellation. If it fails after a success, its error is the result. If it fails after an error, its error is added to the first one as suppressed.
 5. `bracketCase` acquires without interruption, so what was acquired is always released.
 6. A failed future raises its cause, not a `CompletionException` or `ExecutionException`. Canceling the effect cancels the future.
 7. Canceling `interruptible` interrupts its body, canceling `blocking` does not, and both wait until the body has ended.
-8. `race` returns the first result, whether a value or an error, and cancels the other side.
-9. `Fiber.cancel` returns after the finalizers of the fiber. `Fiber.join` of a canceled fiber raises a `CancellationException`.
+8. `race` returns the first result, whether a value or an error, after it has canceled the other side and that side has ended. A canceled `race` ends after both sides. So a resource around a `race` is never closed under a side that still uses it.
+9. `Fiber.cancel` returns after the finalizers of the fiber. `Fiber.join` of a canceled fiber raises a `CancellationException`. Canceling whoever joins a fiber leaves the fiber running.
 10. `tailRecM`, `forever` and `foreach` use constant stack and memory.
-11. A stream opens its source when it runs, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
+11. A stream opens its source when it runs, calls `pull` anew for every chunk, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
+12. When a source ends, or a pull fails, the source is closed before the stream goes on, and rule 4 holds for an error of that release.
 
 ## Where runtimes differ
 
-**Errors that are not failures.** ZIO separates failures from defects. `handleErrorWith` and `attempt` leave a defect alone, as ZIO users expect. `attemptAll` takes both, for code that must survive anything, such as a worker that runs jobs of others. On the other runtimes `attemptAll` is `attempt`. A finalizer sees a defect as `ExitCase.Errored`.
+**Errors that are not failures.** ZIO separates failures from defects. `handleErrorWith` and `attempt` leave a defect alone, as ZIO users expect. A cause with both a failure and a defect counts as a defect, so that the defect is not lost. `attemptAll` takes both, for code that must survive anything, such as a worker that runs jobs of others. On the other runtimes `attemptAll` is `attempt`. A finalizer sees a defect as `ExitCase.Errored`.
 
 **rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a wait for a future holds its thread for up to 5 ms, then checks the future at growing pauses of up to 50 ms, so that it can be canceled. A future that takes longer than 5 ms is noticed that much later.
+
+**Native streams of rapid 2.10.** Two limits come from `rapid.Stream` itself, so the adapter cannot lift them:
+
+- `take(n)` asks for the element after the last one before it stops. On a live source it waits for that element. A
+  `foldChunks` with a chunk size of 1 gets each element at once.
+- When a stream made with `flatMap` stops early, by `take`, an error or a cancellation, rapid closes the outermost source
+  only. A source that reached its end, or whose pull failed, has closed itself. `foldChunks` closes all of them however it
+  ends, so read nested sources with it.
 
 **ox.** There is no effect value: `Direct[A]` is a function that needs an `Ox` scope, and passing it to `map` runs it. Two consequences:
 
@@ -58,5 +75,9 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 A `DirectFlow` keeps the scope it was made in, so run it inside that scope.
 
 **How a source learns the end.** `release` gets `Errored` when a pull failed and `Canceled` when a pull was interrupted, on every runtime. A reader that takes a few elements and stops is `Succeeded`. When the reader itself fails or is canceled between two pulls, some runtimes report that and some report `Succeeded`. Close the source in every case, and use the `ExitCase` for logs and metrics.
+
+**A release that fails after an early stop.** When a reader stops before the end, the runtime closes the source, and an
+error of that release goes where the runtime sends it. After `take`, fs2 raises it, ZIO Streams makes it a defect, Kyo
+logs it, and rapid and ox drop it.
 
 **Kyo returns before the source is closed.** After `take` the result can arrive a moment before the release has finished.
