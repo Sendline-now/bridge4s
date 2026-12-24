@@ -1,0 +1,196 @@
+package runtime4s
+
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit}
+
+import scala.annotation.tailrec
+import scala.util.{Failure, Success, Try}
+import scala.concurrent.duration.FiniteDuration
+
+import rapid.{Pull, Step, Stream, Task}
+
+import runtime4s.streams.{StreamBridge, Streamable}
+
+trait RapidInstances:
+  given rapidEffect: AsyncEffect[Task]                = RapidEffect
+  given rapidStreamable: [A] => Streamable[Stream, A] = Streamable.instance
+  given rapidBridge: StreamBridge[Task, Stream]       = RapidStreamBridge
+
+object RapidInstances extends RapidInstances
+
+private object RapidEffect extends AsyncEffect[Task]:
+  private val VirtualThreadsSince: Int      = 21
+  private val ShortestPause: FiniteDuration = FiniteDuration(1, TimeUnit.MILLISECONDS)
+  private val LongestPause: FiniteDuration  = FiniteDuration(50, TimeUnit.MILLISECONDS)
+
+  private val waitsOnThreads: Boolean = Runtime.version.feature >= VirtualThreadsSince
+
+  def pure[A](a: A): Task[A]                               = Task.pure(a)
+  def delay[A](a: => A): Task[A]                           = Task(a)
+  def map[A, B](fa: Task[A])(f: A => B): Task[B]           = fa.map(f)
+  def flatMap[A, B](fa: Task[A])(f: A => Task[B]): Task[B] = fa.flatMap(f)
+  def raiseError[A](error: Throwable): Task[A]             = Task.error(error)
+  override def suspend[A](fa: => Task[A]): Task[A]         = Task.defer(fa)
+  def sleep(duration: FiniteDuration): Task[Unit]          = Task.sleep(duration)
+
+  def handleErrorWith[A](fa: Task[A])(f: Throwable => Task[A]): Task[A] =
+    fa.handleError {
+      case interrupted: InterruptedException => Task.error(interrupted)
+      case error                             => f(error)
+    }
+
+  def fromCompletableFuture[A](future: => CompletableFuture[A]): Task[A] =
+    if waitsOnThreads then Task(blockingGet(future)) else Task.defer(completing(future))
+
+  private def blockingGet[A](started: CompletableFuture[A]): A =
+    try started.get()
+    catch
+      case interrupted: InterruptedException =>
+        started.cancel(true): Unit
+        throw interrupted
+      case failed: ExecutionException        => throw FutureFailure.cause(failed)
+
+  private def completing[A](started: CompletableFuture[A]): Task[A] =
+    val result = Task.completable[A]
+    started.whenComplete { (value, error) =>
+      Option(error) match
+        case Some(failed) => result.failure(FutureFailure.cause(failed))
+        case None         => result.success(value)
+    }: Unit
+    result
+
+  def start[A](fa: Task[A]): Task[Fiber[Task, A]] =
+    fa.start.map { fiber =>
+      val done = AtomicBoolean(false)
+      fiber.onComplete(_ => done.set(true))
+      new Fiber[Task, A]:
+        def cancel: Task[Unit] = fiber.cancel.flatMap(_ => uncancelable(fiber.join.attempt.map(_ => ())))
+        def join: Task[A]      =
+          interruptibly(done.get)(waitFor(fiber)).map {
+            case Success(value)                   => value
+            case Failure(_: InterruptedException) => throw CancellationException("the fiber was canceled")
+            case Failure(error)                   => throw error
+          }
+    }
+
+  def race[A, B](first: Task[A], second: Task[B]): Task[Either[A, B]] =
+    first.start.flatMap { one =>
+      second.start.flatMap { other =>
+        val settled = Task.completable[Either[A, B]]
+        val done    = AtomicBoolean(false)
+
+        def settle(outcome: Try[Either[A, B]]): Unit =
+          settled.complete(outcome): Unit
+          done.set(true)
+
+        def stop(fiber: rapid.Fiber[?]): Task[Unit] = fiber.cancel.flatMap(_ => fiber.join.attempt.map(_ => ()))
+
+        one.onComplete(outcome => settle(outcome.map(Left(_))))
+        other.onComplete(outcome => settle(outcome.map(Right(_))))
+        interruptibly(done.get)(settled).attempt.flatMap { outcome =>
+          uncancelable(stop(one).flatMap(_ => stop(other))).map(_ => outcome.get)
+        }
+      }
+    }
+
+  def uncancelable[A](fa: Task[A]): Task[A] =
+    fa.start.flatMap(fiber => if waitsOnThreads then Task(awaitThroughInterrupts(fiber)).flatMap(_ => fiber.join) else fiber.join)
+
+  def guaranteeCase[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
+    fa.attempt.flatMap { outcome =>
+      val exitCase = outcome match
+        case Success(_)     => ExitCase.Succeeded
+        case Failure(error) => exitCaseOf(error)
+      uncancelable(runFinalizer(exitCase, finalizer)).map(_ => outcome.get)
+    }
+
+  def bracketCase[A, B](acquire: Task[A])(use: A => Task[B])(release: (A, ExitCase) => Task[Unit]): Task[B] =
+    uncancelable(acquire).flatMap(a => guaranteeCase(suspend(use(a)))(exitCase => release(a, exitCase)))
+
+  def exitCaseOf(error: Throwable): ExitCase =
+    error match
+      case _: InterruptedException => ExitCase.Canceled
+      case _                       => ExitCase.Errored(error)
+
+  private def waitFor[A](fiber: rapid.Fiber[A]): Task[Try[A]] =
+    if waitsOnThreads
+    then
+      Task {
+        val settled = CompletableFuture[Try[A]]()
+        fiber.onComplete(outcome => settled.complete(outcome): Unit)
+        settled.get()
+      }
+    else fiber.join.attempt
+
+  private def interruptibly[A](isDone: => Boolean)(result: => Task[A]): Task[A] =
+    def waiting(pause: FiniteDuration): Task[A] =
+      Task.defer {
+        if waitsOnThreads || isDone
+        then result
+        else Task.sleep(pause).flatMap(_ => waiting((pause * 2).min(LongestPause)))
+      }
+    waiting(ShortestPause)
+
+  private def awaitThroughInterrupts(fiber: rapid.Fiber[?]): Unit =
+    val finished    = CountDownLatch(1)
+    var interrupted = Thread.interrupted()
+    fiber.onComplete(_ => finished.countDown())
+
+    @tailrec
+    def waiting(): Unit =
+      val done =
+        try
+          finished.await()
+          true
+        catch
+          case _: InterruptedException =>
+            interrupted = true
+            false
+      if !done then waiting()
+
+    waiting()
+    if interrupted then Thread.currentThread().interrupt()
+  end awaitThroughInterrupts
+
+private object RapidStreamBridge extends StreamBridge[Task, Stream]:
+
+  def unfoldChunks[R, A](
+      acquire: Task[R]
+  )(release: (R, ExitCase) => Task[Unit])(pull: R => Task[Option[IndexedSeq[A]]])(using Streamable[Stream, A]): Stream[A] =
+    Stream(RapidEffect.uncancelable(acquire).map { resource =>
+      var chunk           = IndexedSeq.empty[A]
+      var position        = 0
+      var ended           = false
+      var exitCase        = ExitCase.Succeeded
+      def next(): Step[A] =
+        if position < chunk.length
+        then
+          position += 1
+          Step.Emit(chunk(position - 1))
+        else Step.Skip
+
+      val step = Task.defer {
+        if position < chunk.length then Task.pure(next())
+        else if ended then Task.pure(Step.Stop)
+        else
+          Task.defer(pull(resource)).attempt.flatMap {
+            case Success(Some(pulled)) =>
+              chunk = pulled
+              position = 0
+              Task.pure(next())
+            case Success(None)         =>
+              ended = true
+              Task.pure(Step.Stop)
+            case Failure(error)        =>
+              ended = true
+              exitCase = RapidEffect.exitCaseOf(error)
+              Task.error(error)
+          }
+      }
+
+      Pull(step, RapidEffect.uncancelable(Task.defer(release(resource, exitCase))))
+    })
+  end unfoldChunks
+
+  def foldChunks[A, B](elements: Stream[A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => Task[B])(using Streamable[Stream, A]): Task[B] =
+    Task.defer(elements.chunk(chunkSize).fold(initial)((done, chunk) => step(done, chunk)))

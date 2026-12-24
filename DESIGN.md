@@ -1,0 +1,49 @@
+# Design
+
+## Two type classes for effects
+
+`Effect[F]` is what a library needs to describe work: values, errors, finalizers, clocks and loops. On cats-effect `Sync` is enough for it.
+
+`AsyncEffect[F]` adds what needs a scheduler: `sleep`, `race`, `start`, `uncancelable` and `fromCompletableFuture`. On cats-effect it takes `Async`.
+
+Ask for the smaller one. It is not a replacement for cats-effect type classes: there are no laws, no `Applicative` hierarchy and no syntax. It has the operations a client library uses.
+
+## Streams
+
+`StreamBridge[F, S]` has two operations. `unfoldChunks` makes a stream from a source that is opened, pulled for chunks and closed. `foldChunks` reads a stream in chunks of a given size. They are enough for a cursor, a paged query and a bulk write.
+
+`Streamable[S, A]` is evidence that elements of type `A` can be streamed. It carries nothing on four runtimes. Kyo needs a `Tag` of the element type, which can only be derived where that type is known, so a generic library asks its caller for a `Streamable`.
+
+The interface is in `runtime4s-core`: it is small, and every library needs the core anyway.
+
+## Promises
+
+`behavior/` holds one suite, and every runtime passes it.
+
+1. Building an effect runs nothing. A `CompletableFuture` is created when the effect runs, and again on each run.
+2. An exception thrown by a function given to `map`, `flatMap`, `suspend`, `handleErrorWith` or `bracketCase` becomes an error of the effect.
+3. `handleErrorWith`, `attempt` and `attemptAll` never see a cancellation.
+4. A finalizer runs once: after success, an error or a cancellation. If it fails after a success, its error is the result. If it fails after an error, its error is added to the first one as suppressed.
+5. `bracketCase` acquires without interruption, so what was acquired is always released.
+6. A failed future raises its cause, not a `CompletionException` or `ExecutionException`. Canceling the effect cancels the future.
+7. `race` returns the first result, whether a value or an error, and cancels the other side.
+8. `Fiber.cancel` returns after the finalizers of the fiber. `Fiber.join` of a canceled fiber raises a `CancellationException`.
+9. `tailRecM`, `forever` and `foreach` use constant stack and memory.
+10. A stream opens its source when it runs, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
+
+## Where runtimes differ
+
+**Errors that are not failures.** ZIO separates failures from defects. `handleErrorWith` and `attempt` leave a defect alone, as ZIO users expect. `attemptAll` takes both, for code that must survive anything, such as a worker that runs jobs of others. On the other runtimes `attemptAll` is `attempt`. A finalizer sees a defect as `ExitCase.Errored`.
+
+**rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a canceled wait for a future does not cancel the future.
+
+**ox.** There is no effect value: `Direct[A]` is a function that needs an `Ox` scope, and passing it to `map` runs it. Two consequences:
+
+- `flatMap` recursion uses the stack. Loop with `tailRecM`, `forever` or `foreach`, which are `while` loops here.
+- A fiber lives in the scope that started it and ends with that scope.
+
+A `DirectFlow` keeps the scope it was made in, so run it inside that scope.
+
+**How a source learns the end.** `release` gets `Errored` when a pull failed and `Canceled` when a pull was interrupted, on every runtime. A reader that takes a few elements and stops is `Succeeded`. When the reader itself fails or is canceled between two pulls, some runtimes report that and some report `Succeeded`. Close the source in every case, and use the `ExitCase` for logs and metrics.
+
+**Kyo returns before the source is closed.** After `take` the result can arrive a moment before the release has finished.
