@@ -1,7 +1,7 @@
 package runtime4s
 
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit}
+import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit, TimeoutException}
 
 import scala.annotation.tailrec
 import scala.util.{Failure, Success, Try}
@@ -20,6 +20,7 @@ object RapidInstances extends RapidInstances
 
 private object RapidEffect extends AsyncEffect[Task]:
   private val VirtualThreadsSince: Int      = 21
+  private val ShortestWait: FiniteDuration  = FiniteDuration(5, TimeUnit.MILLISECONDS)
   private val ShortestPause: FiniteDuration = FiniteDuration(1, TimeUnit.MILLISECONDS)
   private val LongestPause: FiniteDuration  = FiniteDuration(50, TimeUnit.MILLISECONDS)
 
@@ -40,24 +41,31 @@ private object RapidEffect extends AsyncEffect[Task]:
     }
 
   def fromCompletableFuture[A](future: => CompletableFuture[A]): Task[A] =
-    if waitsOnThreads then Task(blockingGet(future)) else Task.defer(completing(future))
+    if waitsOnThreads then Task(canceling(future)(_.get())) else Task.defer(polling(future))
 
-  private def blockingGet[A](started: CompletableFuture[A]): A =
-    try started.get()
+  private def canceling[A, B](started: CompletableFuture[A])(wait: CompletableFuture[A] => B): B =
+    try wait(started)
     catch
       case interrupted: InterruptedException =>
         started.cancel(true): Unit
         throw interrupted
       case failed: ExecutionException        => throw FutureFailure.cause(failed)
 
-  private def completing[A](started: CompletableFuture[A]): Task[A] =
-    val result = Task.completable[A]
-    started.whenComplete { (value, error) =>
-      Option(error) match
-        case Some(failed) => result.failure(FutureFailure.cause(failed))
-        case None         => result.success(value)
-    }: Unit
-    result
+  private def briefly[A](started: CompletableFuture[A]): Option[A] =
+    try Some(started.get(ShortestWait.toNanos, TimeUnit.NANOSECONDS))
+    catch case _: TimeoutException => None
+
+  private def polling[A](started: CompletableFuture[A]): Task[A] =
+    val waited = Task(canceling(started)(briefly)).flatMap {
+      case Some(value) => Task.pure(value)
+      case None        => interruptibly(started.isDone)(Task(canceling(started)(_.get())))
+    }
+
+    waited.handleError { error =>
+      if error.isInstanceOf[InterruptedException] then started.cancel(true): Unit
+      Task.error(error)
+    }
+  end polling
 
   def start[A](fa: Task[A]): Task[Fiber[Task, A]] =
     fa.start.map { fiber =>
@@ -94,7 +102,14 @@ private object RapidEffect extends AsyncEffect[Task]:
     }
 
   def uncancelable[A](fa: Task[A]): Task[A] =
-    fa.start.flatMap(fiber => if waitsOnThreads then Task(awaitThroughInterrupts(fiber)).flatMap(_ => fiber.join) else fiber.join)
+    fa.start.flatMap { fiber =>
+      if waitsOnThreads
+      then Task(awaitThroughInterrupts(fiber)).flatMap(_ => fiber.join)
+      else
+        val done = AtomicBoolean(false)
+        fiber.onComplete(_ => done.set(true))
+        joinThroughInterrupts(fiber, done, interrupted = false)
+    }
 
   def guaranteeCase[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
     fa.attempt.flatMap { outcome =>
@@ -130,6 +145,16 @@ private object RapidEffect extends AsyncEffect[Task]:
         else Task.sleep(pause).flatMap(_ => waiting((pause * 2).min(LongestPause)))
       }
     waiting(ShortestPause)
+
+  private def joinThroughInterrupts[A](fiber: rapid.Fiber[A], done: AtomicBoolean, interrupted: Boolean): Task[A] =
+    fiber.join.attempt.flatMap {
+      case Failure(_: InterruptedException) if !done.get => joinThroughInterrupts(fiber, done, interrupted = true)
+      case outcome                                       =>
+        Task {
+          if interrupted then Thread.currentThread().interrupt()
+          outcome.get
+        }
+    }
 
   private def awaitThroughInterrupts(fiber: rapid.Fiber[?]): Unit =
     val finished    = CountDownLatch(1)

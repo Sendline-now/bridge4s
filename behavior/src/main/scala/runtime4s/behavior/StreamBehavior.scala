@@ -85,6 +85,31 @@ abstract class StreamBehavior[F[*], S[*]](using F: AsyncEffect[F], S: StreamBrid
       yield source.closed.get shouldBe List(ExitCase.Canceled)
     }
 
+    "close a source that was being opened when the reader was canceled" in {
+      val opening = AtomicInteger(0)
+      val opened  = AtomicInteger(0)
+      val closed  = AtomicReference(List.empty[ExitCase])
+
+      def reading(wait: F[Unit]): S[Int] =
+        S.unfoldChunks[Int, Int](F.map(F.flatMap(F.delay(opening.incrementAndGet()))(_ => wait))(_ => opened.incrementAndGet()))((_, exitCase) =>
+          F.delay(closed.updateAndGet(exitCase :: _): Unit)
+        )(_ => F.map(F.sleep(1.minute))(_ => None))
+
+      def canceling(wait: F[Unit], round: Int): F[Unit] =
+        for
+          fiber <- F.start(toList(reading(wait)))
+          _     <- eventually(opening.get == round)
+          _     <- fiber.cancel
+          _     <- eventually(closed.get.size == opened.get)
+        yield ()
+
+      for
+        _ <- run(canceling(F.delay(busy(150.millis)), 1))
+        _ <- run(canceling(F.sleep(150.millis), 2))
+        _ <- run(F.sleep(200.millis))
+      yield closed.get.size shouldBe opened.get
+    }
+
     "close its source when the reader is canceled in a step of its own" in {
       val source = Source(chunks = 4)
       val reads  = AtomicInteger(0)

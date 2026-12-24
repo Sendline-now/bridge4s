@@ -168,7 +168,8 @@ private object KyoStreamBridge extends StreamBridge[KIO, KStream]:
   def unfoldChunks[R, A](
       acquire: KIO[R]
   )(release: (R, ExitCase) => KIO[Unit])(pull: R => KIO[Option[IndexedSeq[A]]])(using evidence: Streamable[KStream, A]): KStream[A] =
-    given Tag[Emit[Chunk[A]]] = tagOf(evidence)
+    val tag                   = tagOf(evidence)
+    given Tag[Emit[Chunk[A]]] = tag
 
     val opened = Sync.defer {
       val ended = AtomicReference[ExitCase](ExitCase.Succeeded)
@@ -198,7 +199,8 @@ private object KyoStreamBridge extends StreamBridge[KIO, KStream]:
   end unfoldChunks
 
   def foldChunks[A, B](elements: KStream[A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => KIO[B])(using evidence: Streamable[KStream, A]): KIO[B] =
-    given Tag[Emit[Chunk[A]]] = tagOf(evidence)
+    val tag                   = tagOf(evidence)
+    given Tag[Emit[Chunk[A]]] = tag
 
     Sync.defer {
       val done = AtomicReference(initial)
