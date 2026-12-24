@@ -9,14 +9,16 @@ import runtime4s.{AsyncEffect, ExitCase}
 
 abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends EffectBehavior[F]:
 
-  protected def cancelsWaits: Boolean = true
-
   protected def eventually(condition: => Boolean): F[Unit] =
     F.tailRecM(1000) { left =>
       if condition then F.pure(Right(()))
       else if left == 0 then F.raiseError(IllegalStateException("the condition did not come true"))
       else F.map(F.sleep(5.millis))(_ => Left(left - 1))
     }
+
+  protected final def busy(duration: FiniteDuration): Unit =
+    val until = System.nanoTime + duration.toNanos
+    while System.nanoTime < until do Thread.onSpinWait()
 
   "An asynchronous effect" should {
     "sleep for the time given" in {
@@ -180,15 +182,38 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield stopped.get shouldBe 2
     }
 
-    if cancelsWaits then
-      "cancel the future it waits for" in {
-        val future = CompletableFuture[Int]()
-        for _ <- run(for
-                   fiber <- F.start(F.fromCompletableFuture(future))
-                   _     <- F.sleep(50.millis)
-                   _     <- fiber.cancel
-                   _     <- eventually(future.isCancelled)
-                 yield ())
-        yield future.isCancelled shouldBe true
-      }
+    "cancel the future it waits for" in {
+      val future = CompletableFuture[Int]()
+      for _ <- run(for
+                 fiber <- F.start(F.fromCompletableFuture(future))
+                 _     <- F.sleep(50.millis)
+                 _     <- fiber.cancel
+                 _     <- eventually(future.isCancelled)
+               yield ())
+      yield future.isCancelled shouldBe true
+    }
+
+    "cancel the future when the cancellation comes while it is being made" in {
+      val future = CompletableFuture[Int]()
+      val making = AtomicInteger(0)
+      for _ <- run(for
+                 fiber <- F.start(F.fromCompletableFuture {
+                            making.incrementAndGet(): Unit
+                            busy(150.millis)
+                            future
+                          })
+                 _     <- eventually(making.get == 1)
+                 _     <- fiber.cancel
+                 _     <- eventually(future.isCancelled)
+               yield ())
+      yield future.isCancelled shouldBe true
+    }
+
+    "leave a race whose loser waits for a future that never comes" in {
+      val future = CompletableFuture[Int]()
+      for winner <- run(F.race(F.sleep(50.millis), F.fromCompletableFuture(future)))
+      yield
+        winner shouldBe Left(())
+        future.isCancelled shouldBe true
+    }
   }

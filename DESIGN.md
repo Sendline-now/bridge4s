@@ -35,7 +35,7 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 
 **Errors that are not failures.** ZIO separates failures from defects. `handleErrorWith` and `attempt` leave a defect alone, as ZIO users expect. `attemptAll` takes both, for code that must survive anything, such as a worker that runs jobs of others. On the other runtimes `attemptAll` is `attempt`. A finalizer sees a defect as `ExitCase.Errored`.
 
-**rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a canceled wait for a future does not cancel the future.
+**rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a wait for a future holds its thread for up to 5 ms, then checks the future at growing pauses of up to 50 ms, so that it can be canceled. A future that takes longer than 5 ms is noticed that much later.
 
 **ox.** There is no effect value: `Direct[A]` is a function that needs an `Ox` scope, and passing it to `map` runs it. Two consequences:
 
