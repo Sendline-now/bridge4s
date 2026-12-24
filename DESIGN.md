@@ -59,13 +59,15 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 
 **rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a wait for a future holds its thread for up to 5 ms, then checks the future at growing pauses of up to 50 ms, so that it can be canceled. A future that takes longer than 5 ms is noticed that much later.
 
-**Native streams of rapid 2.10.** Two limits come from `rapid.Stream` itself, so the adapter cannot lift them:
+**Native streams of rapid 2.10.** Some limits come from `rapid.Stream` itself, so the adapter cannot lift them:
 
 - `take(n)` asks for the element after the last one before it stops. On a live source it waits for that element. A
   `foldChunks` with a chunk size of 1 gets each element at once.
-- When a stream made with `flatMap` stops early, by `take`, an error or a cancellation, rapid closes the outermost source
-  only. A source that reached its end, or whose pull failed, has closed itself. `foldChunks` closes all of them however it
-  ends, so read nested sources with it.
+- `take` counts across runs: a stream value made with it gives its elements the first time it runs, and none after that.
+- `takeWhile` after `flatMap` ends the inner stream only, and goes on with the next one.
+- `flatMap` does not close its inner sources. A source of `unfoldChunks` that reached its end, or whose pull failed, has
+  closed itself. One that was stopped early, by `take`, an error or a cancellation, stays open. `foldChunks` closes all
+  of them however it ends, so read nested sources with it.
 
 **ox.** There is no effect value: `Direct[A]` is a function that needs an `Ox` scope, and passing it to `map` runs it. Two consequences:
 

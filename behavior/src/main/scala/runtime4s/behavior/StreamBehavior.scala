@@ -1,5 +1,6 @@
 package runtime4s.behavior
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 
 import scala.concurrent.duration.*
@@ -291,6 +292,31 @@ abstract class StreamBehavior[F[*], S[*]](using F: AsyncEffect[F], S: StreamBrid
       yield
         taken shouldBe List(2)
         List(failed, enough).map(_.allClosed) shouldBe List.fill(2)(closesNestedWhenStopped)
+    }
+
+    "close a source that opened in a future or a blocking call while the reader was canceled" in {
+      val opened = AtomicInteger(0)
+      val closed = AtomicInteger(0)
+
+      def open(): Int =
+        val name = opened.incrementAndGet()
+        Thread.sleep(100)
+        name
+
+      def canceling(acquire: F[Int], round: Int): F[Unit] =
+        val rows = S.unfoldChunks[Int, Int](acquire)((_, _) => F.delay(closed.incrementAndGet(): Unit))(_ => F.map(F.sleep(1.minute))(_ => None))
+        for
+          fiber <- F.start(S.foldChunks(rows, 1, 0)((_, _) => F.pure(0)))
+          _     <- eventually(opened.get == round)
+          _     <- fiber.cancel
+          _     <- eventually(closed.get == round)
+        yield ()
+
+      for
+        _ <- run(canceling(F.fromCompletableFuture(CompletableFuture.supplyAsync(() => open())), 1))
+        _ <- run(canceling(F.map(F.fromCompletableFuture(CompletableFuture.supplyAsync(() => open())))(identity), 2))
+        _ <- run(canceling(F.map(F.blocking(open()))(identity), 3))
+      yield closed.get shouldBe 3
     }
 
     "keep opened and closed equal wherever a cancellation lands" in {
