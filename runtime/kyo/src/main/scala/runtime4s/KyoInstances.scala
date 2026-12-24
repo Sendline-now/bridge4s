@@ -20,7 +20,7 @@ trait KyoInstances:
 
 object KyoInstances extends KyoInstances
 
-private final case class KyoStreamable[A](emitTag: Tag[Emit[Chunk[A]]]) extends Streamable[KStream, A]
+final case class KyoStreamable[A](emitTag: Tag[Emit[Chunk[A]]]) extends Streamable[KStream, A]
 
 private object KyoEffect extends AsyncEffect[KIO]:
   def pure[A](a: A): KIO[A]                             = a
@@ -32,6 +32,14 @@ private object KyoEffect extends AsyncEffect[KIO]:
   override def monotonic: KIO[FiniteDuration]           = Clock.nowMonotonic.map(now => FiniteDuration(now.toNanos, TimeUnit.NANOSECONDS))
   override def realTime: KIO[java.time.Instant]         = Clock.now.map(_.toJava)
   def sleep(duration: FiniteDuration): KIO[Unit]        = Async.sleep(Duration.fromScala(duration))
+
+  def interruptible[A](body: => A): KIO[A] =
+    Sync.defer {
+      val call = new ThreadCall(body)
+      Sync.ensure(Sync.defer(call.cancel().join(): Unit)) {
+        Sync.defer(Async.fromCompletableFuture(call.begin())).map(fromEither)
+      }
+    }
 
   def handleErrorWith[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] =
     Abort.recover[Throwable](

@@ -1,11 +1,11 @@
 package runtime4s.behavior
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import java.util.concurrent.{CancellationException, CompletableFuture, CompletionException}
+import java.util.concurrent.{CancellationException, CompletableFuture, CompletionException, CountDownLatch, TimeUnit}
 
 import scala.concurrent.duration.*
 
-import runtime4s.{AsyncEffect, ExitCase}
+import runtime4s.{AsyncEffect, ExitCase, Fiber}
 
 abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends EffectBehavior[F]:
 
@@ -215,5 +215,99 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield
         winner shouldBe Left(())
         future.isCancelled shouldBe true
+    }
+
+    "make a blocking call when it runs, and take its value and its error" in {
+      val boom    = Boom()
+      val wrapped = CompletionException(boom)
+      val calls   = AtomicInteger(0)
+      val one     = F.interruptible(calls.incrementAndGet())
+      val other   = F.blocking(calls.incrementAndGet())
+      calls.get shouldBe 0
+      for
+        values <- run(for
+                    first  <- one
+                    second <- other
+                    third  <- one
+                  yield (first, second, third))
+        _      <- failsWith(F.interruptible[Int](throw boom), boom)
+        _      <- failsWith(F.blocking[Int](throw boom), boom)
+        _      <- failsWith(F.interruptible[Int](throw wrapped), wrapped)
+      yield values shouldBe (1, 2, 3)
+    }
+
+    "interrupt an interruptible call that is canceled, and wait for its end" in {
+      val began = AtomicInteger(0)
+      val steps = AtomicReference(List.empty[String])
+      val call  = F.interruptible {
+        began.incrementAndGet(): Unit
+        try Thread.sleep(60000)
+        catch
+          case error: InterruptedException =>
+            busy(100.millis)
+            steps.updateAndGet("interrupted" :: _): Unit
+            throw error
+      }
+      for _ <- run(for
+                 fiber <- F.start(F.guaranteeCase(call)(exitCase => F.delay(steps.updateAndGet(exitCase.toString :: _): Unit)))
+                 _     <- eventually(began.get == 1)
+                 _     <- fiber.cancel
+               yield ())
+      yield steps.get.reverse shouldBe List("interrupted", "Canceled")
+    }
+
+    "wait for a blocking call that is canceled, without interrupting it" in {
+      val began = AtomicInteger(0)
+      val ended = AtomicInteger(0)
+      for _ <- run(for
+                 fiber <- F.start(F.blocking {
+                            began.incrementAndGet(): Unit
+                            Thread.sleep(150)
+                            ended.incrementAndGet(): Unit
+                          })
+                 _     <- eventually(began.get == 1)
+                 _     <- fiber.cancel
+               yield ())
+      yield ended.get shouldBe 1
+    }
+
+    "leave no interruptible call running wherever a cancellation lands" in {
+      val began = AtomicInteger(0)
+      val ended = AtomicInteger(0)
+      val call  = F.interruptible {
+        began.incrementAndGet(): Unit
+        try Thread.sleep(60000)
+        finally ended.incrementAndGet(): Unit
+      }
+      for _ <- run(F.foreach(1 to 1000) { n =>
+                 for
+                   fiber <- F.start(call)
+                   _     <- F.whenA(n % 3 == 0)(F.sleep(1.milli))
+                   _     <- F.whenA(n % 3 == 1)(F.delay(Thread.`yield`()))
+                   _     <- fiber.cancel
+                   _     <- if began.get == ended.get then F.unit else F.raiseError(IllegalStateException("a call is still running"))
+                 yield ()
+               })
+      yield
+        began.get should be > 0
+        ended.get shouldBe began.get
+    }
+
+    "make more blocking calls at once than there are processors" in {
+      val calls   = Runtime.getRuntime.availableProcessors * 4
+      val meeting = CountDownLatch(calls)
+      val call    = F.interruptible {
+        meeting.countDown()
+        meeting.await(20, TimeUnit.SECONDS)
+      }
+      for met <- run(for
+                   fibers <- F.tailRecM(List.empty[Fiber[F, Boolean]]) { started =>
+                               if started.size == calls
+                               then F.pure(Right(started))
+                               else F.map(F.start(call))(fiber => Left(fiber :: started))
+                             }
+                   _      <- F.foreach(fibers)(fiber => F.void(fiber.join))
+                 yield meeting.getCount)
+      yield met shouldBe 0
     }
   }

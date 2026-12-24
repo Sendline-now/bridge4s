@@ -42,6 +42,9 @@ private object RapidEffect extends AsyncEffect[Task]:
       case error                             => f(error)
     }
 
+  def interruptible[A](body: => A): Task[A] =
+    if waitsOnThreads then Task(body) else ThreadCall[Task, A](body)(using this)
+
   def fromCompletableFuture[A](future: => CompletableFuture[A]): Task[A] =
     if waitsOnThreads then Task(canceling(future)(_.get())) else Task.defer(polling(future))
 

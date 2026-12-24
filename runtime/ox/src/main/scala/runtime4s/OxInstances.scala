@@ -30,6 +30,7 @@ private object OxEffect extends AsyncEffect[Direct]:
   override def suspend[A](fa: => Direct[A]): Direct[A]                      = fa
   def sleep(duration: FiniteDuration): Direct[Unit]                         = ox.sleep(duration)
   def uncancelable[A](fa: Direct[A]): Direct[A]                             = shielded(fa)
+  def interruptible[A](body: => A): Direct[A]                               = body
   def race[A, B](first: Direct[A], second: Direct[B]): Direct[Either[A, B]] =
     raceResult[Either[A, B]](Left(first), Right(second))
 

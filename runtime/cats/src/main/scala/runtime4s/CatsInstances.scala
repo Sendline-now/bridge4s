@@ -40,6 +40,8 @@ private final class CatsAsyncEffect[F[*]](using F: Async[F]) extends SyncEffect[
   def sleep(duration: FiniteDuration): F[Unit]               = F.sleep(duration)
   def race[A, B](first: F[A], second: F[B]): F[Either[A, B]] = F.race(first, second)
   def uncancelable[A](fa: F[A]): F[A]                        = F.uncancelable(_ => fa)
+  def interruptible[A](body: => A): F[A]                     = F.interruptibleMany(body)
+  override def blocking[A](body: => A): F[A]                 = F.blocking(body)
 
   def fromCompletableFuture[A](future: => CompletableFuture[A]): F[A] =
     F.adaptError(F.fromCompletableFuture(F.delay(future)))(FutureFailure.cause(_))
