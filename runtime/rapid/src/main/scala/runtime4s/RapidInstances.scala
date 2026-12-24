@@ -4,9 +4,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit, TimeoutException}
 
 import scala.annotation.tailrec
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success, Try}
 import scala.concurrent.duration.FiniteDuration
 
+import rapid.task.{Pure, UnitTask}
 import rapid.{Pull, Step, Stream, Task}
 
 import runtime4s.streams.{StreamBridge, Streamable}
@@ -102,22 +104,31 @@ private object RapidEffect extends AsyncEffect[Task]:
     }
 
   def uncancelable[A](fa: Task[A]): Task[A] =
-    fa.start.flatMap { fiber =>
-      if waitsOnThreads
-      then Task(awaitThroughInterrupts(fiber)).flatMap(_ => fiber.join)
-      else
-        val done = AtomicBoolean(false)
-        fiber.onComplete(_ => done.set(true))
-        joinThroughInterrupts(fiber, done, interrupted = false)
-    }
+    fa match
+      case _: (Pure[?] | UnitTask) => fa
+      case _                       =>
+        fa.start.flatMap { fiber =>
+          if waitsOnThreads
+          then Task(awaitThroughInterrupts(fiber)).flatMap(_ => fiber.join)
+          else
+            val done = AtomicBoolean(false)
+            fiber.onComplete(_ => done.set(true))
+            joinThroughInterrupts(fiber, done, interrupted = false)
+        }
 
   def guaranteeCase[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
     fa.attempt.flatMap { outcome =>
       val exitCase = outcome match
         case Success(_)     => ExitCase.Succeeded
         case Failure(error) => exitCaseOf(error)
-      uncancelable(runFinalizer(exitCase, finalizer)).map(_ => outcome.get)
+      finalizing(exitCase, finalizer) match
+        case _: (Pure[?] | UnitTask) => Task(outcome.get)
+        case finalizing              => uncancelable(runFinalizer(exitCase, _ => finalizing)).map(_ => outcome.get)
     }
+
+  private def finalizing(exitCase: ExitCase, finalizer: ExitCase => Task[Unit]): Task[Unit] =
+    try finalizer(exitCase)
+    catch case NonFatal(error) => Task.error(error)
 
   def bracketCase[A, B](acquire: Task[A])(use: A => Task[B])(release: (A, ExitCase) => Task[Unit]): Task[B] =
     uncancelable(acquire).flatMap(a => guaranteeCase(suspend(use(a)))(exitCase => release(a, exitCase)))
