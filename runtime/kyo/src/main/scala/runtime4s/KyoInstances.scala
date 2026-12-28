@@ -8,7 +8,8 @@ import scala.concurrent.duration.FiniteDuration
 
 import kyo.*
 
-import runtime4s.streams.{ChunkFold, ChunkSource, StreamBridge, Streamable}
+import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.internal.{ChunkFold, ChunkSource, FutureFailure, ThreadCall}
 
 type KIO[A]     = A < (Async & Abort[Throwable])
 type KStream[A] = Stream[A, Async & Abort[Throwable]]
@@ -20,7 +21,7 @@ trait KyoInstances:
 
 object KyoInstances extends KyoInstances
 
-final case class KyoStreamable[A](emitTag: Tag[Emit[Chunk[A]]]) extends Streamable[KStream, A]
+private final class KyoStreamable[A](val emitTag: Tag[Emit[Chunk[A]]]) extends Streamable[KStream, A]
 
 private object KyoEffect extends AsyncEffect[KIO]:
   def pure[A](a: A): KIO[A]                             = a
@@ -44,13 +45,14 @@ private object KyoEffect extends AsyncEffect[KIO]:
   def handleErrorWith[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] = Sync.defer(recovering(fa)(f))
 
   private def recovering[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] =
-    Abort.recover[Throwable](
-      error => failing(f(error)),
-      {
-        case interrupted: Interrupted => Abort.panic(interrupted)
-        case error                    => failing(f(error))
-      },
-    )(fa)
+    Abort.run[Throwable](fa).map { result =>
+      result.foldError(
+        _ => Abort.get(result),
+        _.failureOrPanic match
+          case interrupted: Interrupted => Abort.panic(interrupted)
+          case error                    => failing(f(error)),
+      )
+    }
 
   def race[A, B](first: KIO[A], second: KIO[B]): KIO[Either[A, B]] =
     val sides = flatMap(started(first))(one => map(started(second))(other => (one, other)))
@@ -134,19 +136,19 @@ private object KyoEffect extends AsyncEffect[KIO]:
 
   final class Owned[A](resource: KIO[A]):
     private val claim    = Claim()
-    private val acquired = AtomicReference[Maybe[A]](Absent)
+    private val acquired = AtomicReference[Option[A]](None)
 
     def acquire: KIO[A] =
       claim.uninterruptible(resource.map { value =>
-        acquired.set(Present(value))
+        acquired.set(Some(value))
         value
       })
 
     def release(close: A => KIO[Unit]): KIO[Unit] =
       flatMap(claim.ended) { _ =>
         acquired.get match
-          case Present(value) => close(value)
-          case Absent         => unit
+          case Some(value) => close(value)
+          case None        => unit
       }
   end Owned
 
@@ -164,7 +166,7 @@ private object KyoEffect extends AsyncEffect[KIO]:
       suspend {
         if claimed.compareAndSet(false, true) || settled.isDone
         then unit
-        else Async.fromCompletableFuture(settled).unit
+        else Async.fromCompletableFuture(settled.copy()).unit
       }
 
     private def settling: KIO[Unit] = Sync.defer(settled.complete(()): Unit)

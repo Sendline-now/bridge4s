@@ -83,6 +83,21 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
       yield (recovered, untouched) shouldBe (2, 1)
     }
 
+    "treat null as any other value" in {
+      val none: String = null
+      val recovered    = AtomicInteger(0)
+      val released     = AtomicReference(List.empty[(String, ExitCase)])
+      for
+        handled   <- run(F.handleErrorWith(F.delay(none))(_ => F.delay { recovered.incrementAndGet(): Unit; "recovered" }))
+        attempted <- run(F.attempt(F.delay(none)))
+        finalized <- run(F.guarantee(F.delay(none))(F.unit))
+        used      <- run(F.bracketCase(F.delay(none))(a => F.pure(s"used $a"))((a, exitCase) => F.delay(released.updateAndGet((a, exitCase) :: _): Unit)))
+      yield
+        (handled, attempted, finalized, used) shouldBe (none, Right(none), none, "used null")
+        recovered.get shouldBe 0
+        released.get shouldBe List((none, ExitCase.Succeeded))
+    }
+
     "tell a finalizer how the effect ended, once" in {
       val boom  = Boom()
       val seen  = AtomicReference(List.empty[ExitCase])

@@ -54,6 +54,27 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield elapsed should be >= 45.millis
     }
 
+    "not sleep for a duration of zero or less" in {
+      for elapsed <- run(for
+                       before <- F.monotonic
+                       _      <- F.sleep(Duration.Zero)
+                       _      <- F.sleep((-1).minute)
+                       after  <- F.monotonic
+                     yield after - before)
+      yield elapsed should be < 5.seconds
+    }
+
+    "treat null as any other value of a future, a call, a fiber and a race" in {
+      val none: String = null
+      for
+        completed <- run(F.fromCompletableFuture(CompletableFuture.runAsync(() => ())))
+        called    <- run(F.interruptible(none))
+        shielded  <- run(F.uncancelable(F.delay(none)))
+        joined    <- run(F.start(F.delay(none)).flatMap(_.join))
+        won       <- run(F.race(F.delay(none), F.sleep(1.minute)))
+      yield (Option(completed), called, shielded, joined, won) shouldBe (None, none, none, none, Left(none))
+    }
+
     "create a future when it runs and take its value" in {
       val created = AtomicInteger(0)
       val program = F.fromCompletableFuture(CompletableFuture.supplyAsync(() => created.incrementAndGet()))
@@ -78,6 +99,11 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
                       future
                     }))
       yield canceled.left.map(_.getClass) shouldBe Left(classOf[CancellationException])
+    }
+
+    "raise the CancellationException a future was completed with" in {
+      val mine = CancellationException("mine")
+      failsWith(F.fromCompletableFuture(CompletableFuture.failedFuture[Int](mine)), mine)
     }
 
     "join the value and the error of a fiber" in {
@@ -114,6 +140,55 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield seen.get shouldBe List(ExitCase.Canceled)
     }
 
+    "wait for the finalizers also when whoever canceled the fiber first was canceled" in {
+      val finalized = AtomicBoolean(false)
+      for seen <- run(for
+                    fiber <- F.start(F.guarantee(F.sleep(1.minute))(F.map(F.sleep(400.millis))(_ => finalized.set(true))))
+                    _     <- F.sleep(50.millis)
+                    first <- F.start(fiber.cancel)
+                    _     <- F.sleep(50.millis)
+                    other <- F.start(first.cancel)
+                    _     <- F.sleep(50.millis)
+                    _     <- fiber.cancel
+                    seen  <- F.delay(finalized.get)
+                    _     <- other.join
+                  yield seen)
+      yield seen shouldBe true
+    }
+
+    "stop a loop that never waits" in {
+      val turns   = AtomicInteger(0)
+      val turning = F.delay(turns.incrementAndGet(): Unit)
+      val loops   = List(F.void(F.forever(turning)), F.foreach(LazyList.from(0))(_ => turning), F.void(F.tailRecM(0)(n => F.map(turning)(_ => Left(n + 1)))))
+      for
+        _      <- run(F.foreach(loops) { loop =>
+                    for
+                      fiber <- F.start(loop)
+                      _     <- F.sleep(20.millis)
+                      _     <- fiber.cancel
+                    yield ()
+                  })
+        after  <- run(F.delay(turns.get))
+        later  <- run(F.map(F.sleep(50.millis))(_ => turns.get))
+        winner <- run(F.race(F.foreach(LazyList.from(0))(_ => F.unit), F.sleep(20.millis)))
+      yield
+        later shouldBe after
+        winner shouldBe Right(())
+    }
+
+    "stop a loop wherever a cancellation lands, and no other loop" in {
+      val steady = F.foreach(1 to 5000)(_ => F.unit)
+      for ended <- run(F.map(F.foreach(1 to 500) { _ =>
+                     for
+                       loop  <- F.start(F.forever(F.unit))
+                       other <- F.start(steady)
+                       _     <- loop.cancel
+                       _     <- other.join
+                     yield ()
+                   })(_ => true))
+      yield ended shouldBe true
+    }
+
     "not recover from a cancellation" in {
       val recovered = AtomicInteger(0)
       val note      = F.delay(recovered.incrementAndGet(): Unit)
@@ -138,6 +213,31 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
                  _     <- fiber.cancel
                yield ())
       yield finished.get shouldBe 1
+    }
+
+    "stop a canceled fiber where an uncancelable part of it ends" in {
+      val boom  = Boom()
+      val steps = AtomicReference(List.empty[String])
+
+      def slowly(step: String): F[Unit]  = F.map(F.sleep(100.millis))(_ => note(steps, step))
+      def quickly(step: String): F[Unit] = F.delay(note(steps, step))
+
+      val parts = List[F[Unit]](
+        F.uncancelable(slowly("committed")).flatMap(_ => quickly("published")),
+        F.handleErrorWith(F.uncancelable(slowly("failed").flatMap(_ => F.raiseError[Unit](boom))))(_ => quickly("recovered")),
+        F.bracket(slowly("acquired"))(_ => quickly("used"))(_ => quickly("released")),
+        F.guarantee(F.unit)(slowly("finalized")).flatMap(_ => quickly("continued")),
+        F.blocking { Thread.sleep(100); note(steps, "called") }.flatMap(_ => quickly("answered")),
+      )
+
+      for _ <- run(F.foreach(parts) { part =>
+                 for
+                   fiber <- F.start(part)
+                   _     <- F.sleep(30.millis)
+                   _     <- fiber.cancel
+                 yield ()
+               })
+      yield steps.get.reverse shouldBe List("committed", "failed", "acquired", "released", "finalized", "called")
     }
 
     "release what it acquires while it is being canceled" in {

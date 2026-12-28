@@ -1,8 +1,8 @@
-package runtime4s.streams
+package runtime4s.internal
 
 import runtime4s.Effect
 
-private[runtime4s] final class ChunkFold[F[*], A, B](chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => F[B])(using F: Effect[F]):
+final class ChunkFold[F[*], A, B](chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => F[B])(using F: Effect[F]):
   ChunkFold.checkSize(chunkSize)
 
   private var done    = initial
@@ -30,7 +30,7 @@ private[runtime4s] final class ChunkFold[F[*], A, B](chunkSize: Int, initial: B)
 
   private def stepping(chunk: IndexedSeq[A]): F[Unit] = F.map(step(done, chunk))(next => done = next)
 
-private[runtime4s] object ChunkFold:
+object ChunkFold:
 
   def checkSize(chunkSize: Int): Unit =
     if chunkSize < 1 then throw IllegalArgumentException(s"a chunk size must be at least 1, not $chunkSize")

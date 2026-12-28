@@ -8,12 +8,15 @@ import scala.concurrent.duration.FiniteDuration
 
 import zio.{Cause, Clock, Duration, Exit, Promise, Task, ZIO}
 
+import runtime4s.internal.FutureFailure
+import runtime4s.internal.ZioExit.{errorOf, exitCaseOf}
+
 trait ZioInstances:
   given taskEffect: AsyncEffect[Task] = ZioEffect
 
 object ZioInstances extends ZioInstances
 
-private[runtime4s] object ZioEffect extends AsyncEffect[Task]:
+private object ZioEffect extends AsyncEffect[Task]:
   def pure[A](a: A): Task[A]                                                    = Exit.succeed(a)
   def delay[A](a: => A): Task[A]                                                = ZIO.attempt(a)
   def map[A, B](fa: Task[A])(f: A => B): Task[B]                                = deferred(fa).flatMap(a => failing(Exit.succeed(f(a))))
@@ -73,14 +76,6 @@ private[runtime4s] object ZioEffect extends AsyncEffect[Task]:
           }
     }
 
-  def exitCaseOf(exit: Exit[Any, Any]): ExitCase =
-    exit match
-      case Exit.Success(_)     => ExitCase.Succeeded
-      case Exit.Failure(cause) =>
-        errorOf(cause) match
-          case Some(error) => ExitCase.Errored(error)
-          case None        => ExitCase.Canceled
-
   private def resultOf[A](fiber: zio.Fiber[Throwable, A]): Task[A] = fiber.await.flatMap(exit => fiber.inheritAll *> exit)
 
   private def deferred[A](fa: Task[A]): Task[A] =
@@ -96,9 +91,6 @@ private[runtime4s] object ZioEffect extends AsyncEffect[Task]:
     if cause.defects.isEmpty
     then cause.failureOption.collect { case error: Throwable => error }
     else None
-
-  private def errorOf(cause: Cause[Any]): Option[Throwable] =
-    cause.failureOption.collect { case error: Throwable => error }.orElse(cause.dieOption)
 
   private def recovering[A](fa: Task[A], seen: Cause[Throwable] => Option[Throwable])(f: Throwable => Task[A]): Task[A] =
     fa.catchAllCause { cause =>
