@@ -8,11 +8,3 @@ import scala.annotation.implicitNotFound
     "Kyo derives it from the element type, so that type must be known where the stream is made."
 )
 trait Streamable[S[*], A]
-
-object Streamable:
-
-  private type AnyStream[A] = Any
-
-  private val shared: Streamable[AnyStream, Any] = new Streamable[AnyStream, Any] {}
-
-  private[runtime4s] def instance[S[*], A]: Streamable[S, A] = shared.asInstanceOf[Streamable[S, A]]

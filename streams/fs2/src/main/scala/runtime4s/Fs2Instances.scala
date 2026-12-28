@@ -5,12 +5,13 @@ import scala.annotation.unused
 import fs2.{Chunk, Stream}
 import cats.effect.kernel.{Async, Resource}
 
-import runtime4s.streams.{ChunkFold, ChunkSource, StreamBridge, Streamable}
+import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.internal.{AnyStreamable, ChunkFold, ChunkSource}
 
 type Fs2Stream[F[*]] = [A] =>> Stream[F, A]
 
 trait Fs2Instances extends CatsInstances:
-  given fs2Streamable: [F[*], A] => Streamable[Fs2Stream[F], A]                     = Streamable.instance
+  given fs2Streamable: [F[*], A] => Streamable[Fs2Stream[F], A]                     = AnyStreamable[Fs2Stream[F], A]
   given fs2Bridge: [F[*]] => (@unused F: Async[F]) => StreamBridge[F, Fs2Stream[F]] = Fs2StreamBridge[F]
 
 object Fs2Instances extends Fs2Instances

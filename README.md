@@ -156,7 +156,8 @@ and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
   library uses.
 * **On ox there is no effect value.** Passing `Direct[A]` to `map` runs it. Loop with `tailRecM`, `forever` or
   `foreach`, because recursion through `flatMap` uses the stack.
-* **rapid on Java 17 notices a slow future late,** by up to 50 ms. On Java 21 it does not.
+* **rapid on Java 17 notices some things late:** a slow future by up to 50 ms, and a cancellation that comes inside
+  `uncancelable` only at the next sleep, wait or loop step. On Java 21 it does not.
 * **Native rapid streams stop late.** `take(n)` waits for one more element, `takeWhile` after `flatMap` ends only the
   inner stream, and a `flatMap` that stops early leaves inner sources open. `foldChunks` has none of these problems. See
   [DESIGN.md](DESIGN.md).

@@ -1,22 +1,24 @@
 package runtime4s
 
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{CancellationException, CompletableFuture, ExecutionException}
 
 import scala.annotation.tailrec
 import scala.util.control.{ControlThrowable, NonFatal}
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.{Duration, FiniteDuration}
 
 import ox.flow.Flow
 import ox.{Ox, checkInterrupt, forkCancellable, forkUnsupervised, raceResult, unsupervised}
 
-import runtime4s.streams.{ChunkFold, StreamBridge, Streamable}
+import runtime4s.streams.{StreamBridge, Streamable}
+import runtime4s.internal.{AnyStreamable, ChunkFold, FutureFailure, TimeSlice}
 
 type Direct[A]     = Ox ?=> A
 type DirectFlow[A] = Ox ?=> Flow[A]
 
 trait OxInstances:
   given directEffect: AsyncEffect[Direct]                = OxEffect
-  given flowStreamable: [A] => Streamable[DirectFlow, A] = Streamable.instance
+  given flowStreamable: [A] => Streamable[DirectFlow, A] = AnyStreamable[DirectFlow, A]
   given flowBridge: StreamBridge[Direct, DirectFlow]     = OxStreamBridge
 
 object OxInstances extends OxInstances
@@ -28,11 +30,14 @@ private object OxEffect extends AsyncEffect[Direct]:
   def flatMap[A, B](fa: Direct[A])(f: A => Direct[B]): Direct[B]            = f(fa)
   def raiseError[A](error: Throwable): Direct[A]                            = throw error
   override def suspend[A](fa: => Direct[A]): Direct[A]                      = fa
-  def sleep(duration: FiniteDuration): Direct[Unit]                         = ox.sleep(duration)
-  def uncancelable[A](fa: Direct[A]): Direct[A]                             = shielded(fa)
+  def sleep(duration: FiniteDuration): Direct[Unit]                         = ox.sleep(duration.max(Duration.Zero))
   def interruptible[A](body: => A): Direct[A]                               = body
   def race[A, B](first: Direct[A], second: Direct[B]): Direct[Either[A, B]] =
     raceResult[Either[A, B]](Left(first), Right(second))
+
+  def uncancelable[A](fa: Direct[A]): Direct[A] =
+    try shielded(fa)
+    finally checkInterrupt()
 
   def handleErrorWith[A](fa: Direct[A])(f: Throwable => Direct[A]): Direct[A] =
     val outcome =
@@ -43,9 +48,12 @@ private object OxEffect extends AsyncEffect[Direct]:
       case Left(error)  => f(error)
 
   override def tailRecM[A, B](initial: A)(f: A => Direct[Either[A, B]]): Direct[B] =
+    val slice = TimeSlice()
+
     @tailrec
     def loop(state: A): B =
       checkInterrupt()
+      if slice.isOver() then LockSupport.parkNanos(1)
       (f(state): Either[A, B]) match
         case Left(next)   => loop(next)
         case Right(value) => value
@@ -55,24 +63,27 @@ private object OxEffect extends AsyncEffect[Direct]:
     val started = future
     try started.get()
     catch
-      case interrupted: InterruptedException =>
+      case interrupted: InterruptedException                    =>
         started.cancel(true): Unit
         throw interrupted
-      case failed: ExecutionException        => throw FutureFailure.cause(failed)
+      case failed: (ExecutionException | CancellationException) => throw FutureFailure.whileWaiting(failed)
 
   def guaranteeCase[A](fa: Direct[A])(finalizer: ExitCase => Direct[Unit]): Direct[A] =
     val result =
       try fa
       catch
         case error: Throwable =>
-          shielded(runFinalizer(exitCaseOf(error), finalizer))
+          uncancelable(runFinalizer(exitCaseOf(error), finalizer))
           throw error
-    shielded(runFinalizer(ExitCase.Succeeded, finalizer))
+    uncancelable(runFinalizer(ExitCase.Succeeded, finalizer))
     result
 
   def bracketCase[A, B](acquire: Direct[A])(use: A => Direct[B])(release: (A, ExitCase) => Direct[Unit]): Direct[B] =
     val resource = shielded(acquire)
-    guaranteeCase[B](use(resource))(exitCase => release(resource, exitCase))
+    guaranteeCase[B] {
+      checkInterrupt()
+      use(resource)
+    }(exitCase => release(resource, exitCase))
 
   def start[A](fa: Direct[A]): Direct[Fiber[Direct, A]] =
     val fork = forkCancellable(fa)

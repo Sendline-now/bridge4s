@@ -7,7 +7,9 @@ import scala.concurrent.duration.FiniteDuration
 
 import cats.effect.kernel.{Async, Outcome, Sync}
 
-private[runtime4s] sealed class SyncEffect[F[*]](using F: Sync[F]) extends Effect[F]:
+import runtime4s.internal.FutureFailure
+
+private sealed class SyncEffect[F[*]](using F: Sync[F]) extends Effect[F]:
   def pure[A](a: A): F[A]                                                = F.pure(a)
   def delay[A](a: => A): F[A]                                            = F.delay(a)
   def map[A, B](fa: F[A])(f: A => B): F[B]                               = F.map(fa)(f)

@@ -1,3 +1,6 @@
+import scala.xml.transform.{RewriteRule, RuleTransformer}
+import scala.xml.{Elem, Node, NodeSeq}
+
 import Dependencies.Versions
 
 lazy val requiredJdk = 25
@@ -50,6 +53,16 @@ lazy val publishedDependencies = Def.task {
       .map(module => Vulnerabilities.Coordinates(s"${module.organization}:${module.name}", module.revision))
 }
 
+lazy val withoutTestDependencies = new RuleTransformer(
+  new RewriteRule {
+    override def transform(node: Node): Seq[Node] =
+      node match {
+        case dependency: Elem if dependency.label == "dependency" && (dependency \ "scope").text == "test" => NodeSeq.Empty
+        case other                                                                                         => other
+      }
+  }
+)
+
 lazy val commonSettings = olderJdkSettings ++ Seq(
   organization           := "now.sendline",
   organizationName       := "Sendline",
@@ -64,6 +77,7 @@ lazy val commonSettings = olderJdkSettings ++ Seq(
   Test / publishArtifact := false,
   licenses               := List(License.Apache2),
   pomIncludeRepository   := { _ => false },
+  pomPostProcess         := { pom => withoutTestDependencies(pom) },
   publishTo              := localStaging.value,
   scmInfo                := Some(
     ScmInfo(

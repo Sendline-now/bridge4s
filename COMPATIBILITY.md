@@ -33,3 +33,7 @@ candidate.
 
 A new operation in `Effect` or `AsyncEffect` gets a default implementation where one is possible, so that instances
 written outside this repository keep compiling.
+
+The package `runtime4s.internal` is shared by the modules of this repository. It is public only so that MiMa checks it:
+a `runtime4s-cats` must keep working with a newer patch of `runtime4s-core`. Do not use it. A minor release may change it
+without a note in the changelog.

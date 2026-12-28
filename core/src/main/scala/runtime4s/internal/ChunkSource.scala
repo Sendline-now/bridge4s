@@ -1,10 +1,10 @@
-package runtime4s.streams
+package runtime4s.internal
 
 import java.util.concurrent.atomic.AtomicBoolean
 
 import runtime4s.{AsyncEffect, ExitCase}
 
-private[runtime4s] final class ChunkSource[F[*], R, A](
+final class ChunkSource[F[*], R, A](
     resource: R,
     release: (R, ExitCase) => F[Unit],
     pull: R => F[Option[IndexedSeq[A]]],

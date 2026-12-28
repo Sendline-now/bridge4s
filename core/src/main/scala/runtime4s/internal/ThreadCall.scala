@@ -1,8 +1,10 @@
-package runtime4s
+package runtime4s.internal
 
 import java.util.concurrent.{CompletableFuture, ExecutorService, Executors}
 
-private[runtime4s] final class ThreadCall[A](body: => A) extends Runnable:
+import runtime4s.{AsyncEffect, ExitCase}
+
+final class ThreadCall[A](body: => A) extends Runnable:
   private val result = CompletableFuture[Either[Throwable, A]]()
   private val ended  = CompletableFuture[Unit]()
 
@@ -39,7 +41,7 @@ private[runtime4s] final class ThreadCall[A](body: => A) extends Runnable:
     }
     ended
 
-private[runtime4s] object ThreadCall:
+object ThreadCall:
 
   private lazy val threads: ExecutorService = Executors.newCachedThreadPool { work =>
     val thread = Thread(work, "runtime4s-blocking")
