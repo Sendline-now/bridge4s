@@ -63,7 +63,9 @@ private object RapidEffect extends AsyncEffect[Task]:
 
   private def briefly(started: CompletableFuture[?]): Unit =
     try started.get(ShortestWait.toNanos, TimeUnit.NANOSECONDS): Unit
-    catch case _: (TimeoutException | InterruptedException | ExecutionException | CancellationException) => ()
+    catch
+      case _: InterruptedException                                            => Thread.currentThread().interrupt()
+      case _: (TimeoutException | ExecutionException | CancellationException) => ()
 
   private def polling[A](started: CompletableFuture[A]): Task[A] =
     Task(briefly(started)).flatMap(_ => interruptibly(started.isDone)(Task(resultOf(started)))).handleError { error =>
@@ -130,7 +132,10 @@ private object RapidEffect extends AsyncEffect[Task]:
 
   private def yielding: Task[Unit] = if waitsOnThreads then Task(LockSupport.parkNanos(1)) else Task(()).start.flatMap(_.join)
 
-  private def raiseCancellation: Task[Unit] = if waitsOnThreads then Task.error(InterruptedException()) else Task.sleep(Duration.Zero)
+  private def raiseCancellation: Task[Unit] =
+    if waitsOnThreads
+    then Task.error(InterruptedException())
+    else Task(Thread.currentThread().interrupt()).flatMap(_ => Task.sleep(ShortestPause))
 
   private def checkpoint: Task[Unit] = Task.defer(if waitsOnThreads && Thread.interrupted() then raiseCancellation else Task.unit)
 
