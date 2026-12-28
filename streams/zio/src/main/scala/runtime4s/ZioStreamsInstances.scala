@@ -22,14 +22,7 @@ private object ZioStreamBridge extends StreamBridge[Task, TaskStream]:
   )(release: (R, ExitCase) => Task[Unit])(pull: R => Task[Option[IndexedSeq[A]]])(using Streamable[TaskStream, A]): TaskStream[A] =
     ZStream
       .acquireReleaseExitWith(acquire.map(ChunkSource(_, release, pull)))((source, exit) => source.close(ZioExit.exitCaseOf(exit)).orDie)
-      .flatMap { source =>
-        ZStream.repeatZIOChunkOption {
-          source.next.mapError(Some(_)).flatMap {
-            case Some(chunk) => ZIO.succeed(Chunk.fromIterable(chunk))
-            case None        => ZIO.fail(None)
-          }
-        }
-      }
+      .flatMap(source => ZStream.unfoldChunkZIO(())(_ => source.next.map(_.map(chunk => (Chunk.fromIterable(chunk), ())))))
 
   def foldChunks[A, B](elements: TaskStream[A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => Task[B])(using Streamable[TaskStream, A]): Task[B] =
     ZIO.suspend {

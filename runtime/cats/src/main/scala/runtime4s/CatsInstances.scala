@@ -3,6 +3,7 @@ package runtime4s
 import java.time.Instant
 import java.util.concurrent.{CancellationException, CompletableFuture}
 
+import scala.util.control.NonFatal
 import scala.concurrent.duration.FiniteDuration
 
 import cats.effect.kernel.{Async, Outcome, Sync}
@@ -23,20 +24,18 @@ private sealed class SyncEffect[F[*]](using F: Sync[F]) extends Effect[F]:
   override def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] = F.defer(F.tailRecM(initial)(f))
 
   def guaranteeCase[A](fa: F[A])(finalizer: ExitCase => F[Unit]): F[A] =
-    F.guaranteeCase(fa)(outcome => runFinalizer(SyncEffect.exitCaseOf(outcome), finalizer))
+    F.guaranteeCase(fa)(finalizing(_, finalizer))
 
   def bracketCase[A, B](acquire: F[A])(use: A => F[B])(release: (A, ExitCase) => F[Unit]): F[B] =
-    F.bracketCase(acquire)(use) { (a, outcome) =>
-      runFinalizer(SyncEffect.exitCaseOf(outcome), exitCase => release(a, exitCase))
-    }
+    F.bracketCase(acquire)(use)((a, outcome) => finalizing(outcome, release(a, _)))
 
-private object SyncEffect:
-
-  def exitCaseOf[F[*], A](outcome: Outcome[F, Throwable, A]): ExitCase =
+  private def finalizing[A](outcome: Outcome[F, Throwable, A], finalizer: ExitCase => F[Unit]): F[Unit] =
     outcome match
-      case Outcome.Succeeded(_)   => ExitCase.Succeeded
-      case Outcome.Errored(error) => ExitCase.Errored(error)
-      case Outcome.Canceled()     => ExitCase.Canceled
+      case Outcome.Succeeded(_)   =>
+        try finalizer(ExitCase.Succeeded)
+        catch case NonFatal(error) => F.raiseError(error)
+      case Outcome.Errored(error) => runFinalizer(ExitCase.Errored(error), finalizer)
+      case Outcome.Canceled()     => F.defer(runFinalizer(ExitCase.Canceled, finalizer))
 
 private final class CatsAsyncEffect[F[*]](using F: Async[F]) extends SyncEffect[F], AsyncEffect[F]:
   def sleep(duration: FiniteDuration): F[Unit]               = F.sleep(duration)

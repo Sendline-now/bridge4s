@@ -12,6 +12,8 @@ Use JDK 25 and `sbt 2.1.4`.
 - Compile with `sbt "Test/compile"`.
 - Test with `sbt "testOnly *"`. This includes the check that each code block of the README is a compiled example.
 - Format with `sbt "scalafmtAll; scalafmtSbt"`.
+- Measure a change with `sbt "benchmarks/Jmh/run RuntimeBenchmark.guarantees -p runtime=kyo,kyo-native"`. Each runtime has a
+  `-native` twin, made of its own combinators without the promises of `behavior/`. The distance between the two is the cost of runtime4s.
 - Check the next Scala release with
   `sbt 'set every scalaVersion := Dependencies.Versions.scala3Next; set every sourceLevel := "future"; Test/compile'`.
 - Run `sbt mimaReportBinaryIssues` and `sbt checkVulnerabilities`. The latter queries OSV for external dependencies.

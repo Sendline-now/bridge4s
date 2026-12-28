@@ -167,6 +167,16 @@ lazy val examples = module("examples", "examples")
   )
   .dependsOn(fs2, zio, ox)
 
+lazy val benchmarks = module("benchmarks", "benchmarks")
+  .enablePlugins(JmhPlugin)
+  .settings(unpublished)
+  .settings(
+    bytecode := requiredJdk,
+    Jmh / dependencyClasspath += Attributed.blank((Compile / packageBin).value),
+    libraryDependencies += Dependencies.Cats.effect,
+  )
+  .dependsOn(fs2, zioStreams, kyo, rapid, ox)
+
 lazy val root = project
   .in(file("."))
   .settings(commonSettings)
@@ -182,4 +192,4 @@ lazy val root = project
       streams.value.log.info(s"${artifacts.size} dependencies, no known vulnerabilities")
     },
   )
-  .aggregate(core, behavior, cats, fs2, zio, zioStreams, kyo, rapid, ox, examples)
+  .aggregate(core, behavior, cats, fs2, zio, zioStreams, kyo, rapid, ox, examples, benchmarks)

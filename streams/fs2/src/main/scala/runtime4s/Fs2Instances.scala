@@ -24,7 +24,7 @@ private final class Fs2StreamBridge[F[*]](using F: Async[F]) extends StreamBridg
   )(release: (R, ExitCase) => F[Unit])(pull: R => F[Option[IndexedSeq[A]]])(using Streamable[Fs2Stream[F], A]): Stream[F, A] =
     Stream
       .bracketCase(F.map(acquire)(ChunkSource(_, release, pull)))((source, exitCase) => source.close(Fs2StreamBridge.exitCaseOf(exitCase)))
-      .flatMap(source => Stream.repeatEval(source.next).unNoneTerminate.flatMap(chunk => Stream.chunk(Chunk.from(chunk))))
+      .flatMap(source => Stream.unfoldChunkEval(())(_ => F.map(source.next)(_.map(chunk => (Chunk.from(chunk), ())))))
 
   def foldChunks[A, B](elements: Stream[F, A], chunkSize: Int, initial: B)(step: (B, IndexedSeq[A]) => F[B])(using Streamable[Fs2Stream[F], A]): F[B] =
     F.defer {
