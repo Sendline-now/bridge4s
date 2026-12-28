@@ -298,6 +298,31 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
         released.get shouldBe acquired.get
     }
 
+    "finish a finalizer wherever a cancellation lands in it" in {
+      val began     = AtomicInteger(0)
+      val ended     = AtomicInteger(0)
+      val finalizer =
+        for
+          _ <- F.delay(began.incrementAndGet())
+          _ <- F.sleep(2.millis)
+          _ <- F.fromCompletableFuture(CompletableFuture.runAsync(() => Thread.sleep(1)))
+          _ <- F.delay(ended.incrementAndGet())
+        yield ()
+      val inner     = F.guarantee(F.unit)(finalizer)
+      val used      = F.bracket(F.unit)(_ => inner)(_ => finalizer)
+      for _ <- run(F.foreach(1 to 400) { n =>
+                 for
+                   fiber <- F.start(used)
+                   _     <- F.sleep((n % 10).millis)
+                   _     <- fiber.cancel
+                   _     <- if began.get == ended.get then F.unit else F.raiseError(IllegalStateException("a finalizer was cut or is still running"))
+                 yield ()
+               })
+      yield
+        began.get should be > 0
+        ended.get shouldBe began.get
+    }
+
     "race two effects and stop the loser" in {
       val boom    = Boom()
       val stopped = AtomicReference(List.empty[ExitCase])

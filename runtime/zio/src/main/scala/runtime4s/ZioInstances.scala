@@ -25,7 +25,8 @@ private object ZioEffect extends AsyncEffect[Task]:
   override def suspend[A](fa: => Task[A]): Task[A]                              = ZIO.suspend(fa)
   override def monotonic: Task[FiniteDuration]                                  = Clock.nanoTime.map(FiniteDuration(_, TimeUnit.NANOSECONDS))
   override def realTime: Task[Instant]                                          = Clock.instant
-  override def attemptAll[A](fa: Task[A]): Task[Either[Throwable, A]]           = recovering(fa.map(Right(_)), errorOf)(error => Exit.succeed(Left(error)))
+  override def attemptAll[A](fa: Task[A]): Task[Either[Throwable, A]]           = attempting(fa, errorOf)
+  override def attempt[A](fa: Task[A]): Task[Either[Throwable, A]]              = attempting(fa, failureOf)
   def handleErrorWith[A](fa: Task[A])(f: Throwable => Task[A]): Task[A]         = recovering(fa, failureOf)(f)
   def sleep(duration: FiniteDuration): Task[Unit]                               = ZIO.sleep(Duration.fromScala(duration))
   def uncancelable[A](fa: Task[A]): Task[A]                                     = ZIO.uninterruptible(fa)
@@ -57,13 +58,18 @@ private object ZioEffect extends AsyncEffect[Task]:
   def fromCompletableFuture[A](future: => CompletableFuture[A]): Task[A] =
     ZIO.uninterruptibleMask { restore =>
       ZIO.attempt(future).flatMap { started =>
-        restore(ZIO.async[Any, Throwable, A] { callback =>
-          started.whenComplete { (value, error) =>
-            callback(Option(error).fold(Exit.succeed(value))(failed => Exit.fail(FutureFailure.cause(failed))))
-          }: Unit
-        }).onInterrupt(ZIO.succeed(started.cancel(true)))
+        if started.isDone then started.handle(settled[A]).join()
+        else
+          restore(ZIO.async[Any, Throwable, A] { callback =>
+            started.whenComplete((value, error) => callback(settled(value, error))): Unit
+          }).onInterrupt(ZIO.succeed(started.cancel(true)))
       }
     }
+
+  private def settled[A](value: A, error: Throwable | Null): Exit[Throwable, A] =
+    error match
+      case null              => Exit.succeed(value)
+      case failed: Throwable => Exit.fail(FutureFailure.cause(failed))
 
   def start[A](fa: Task[A]): Task[Fiber[Task, A]] =
     ZIO.interruptible(fa).forkDaemon.map { fiber =>
@@ -99,21 +105,25 @@ private object ZioEffect extends AsyncEffect[Task]:
         case None        => ZIO.refailCause(cause)
     }
 
-  private def finalized[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
-    fa.exit.flatMap { exit =>
-      runZioFinalizer(exitCaseOf(exit), finalizer).foldCauseZIO(
-        finalizerCause => if exit.isSuccess then ZIO.refailCause(finalizerCause) else exit,
-        _ => exit,
-      )
-    }
+  private def attempting[A](fa: Task[A], seen: Cause[Throwable] => Option[Throwable]): Task[Either[Throwable, A]] =
+    fa.foldCauseZIO(cause => seen(cause).fold(Exit.failCause(cause))(error => Exit.succeed(Left(error))), value => Exit.succeed(Right(value)))
 
-  private def runZioFinalizer(exitCase: ExitCase, finalizer: ExitCase => Task[Unit]): Task[Unit] =
-    ZIO.suspend(finalizer(exitCase)).catchAllCause { cause =>
-      exitCase match
-        case ExitCase.Succeeded         => ZIO.refailCause(cause)
-        case ExitCase.Canceled          => ZIO.unit
-        case ExitCase.Errored(original) =>
-          errorOf(cause) match
-            case Some(finalizerError) if original ne finalizerError => ZIO.succeed(original.addSuppressed(finalizerError))
-            case _                                                  => ZIO.unit
+  private def finalized[A](fa: Task[A])(finalizer: ExitCase => Task[Unit]): Task[A] =
+    fa.foldCauseZIO(
+      cause => {
+        val failed = Exit.failCause(cause)
+        afterFailure(exitCaseOf(failed), finalizer).flatMap(_ => failed)
+      },
+      value =>
+        failing(finalizer(ExitCase.Succeeded)) match
+          case Exit.Success(_) => Exit.succeed(value)
+          case running         => running.flatMap(_ => Exit.succeed(value)),
+    )
+
+  private def afterFailure(exitCase: ExitCase, finalizer: ExitCase => Task[Unit]): Task[Unit] =
+    failing(finalizer(exitCase)).catchAllCause { cause =>
+      (exitCase, errorOf(cause)) match
+        case (ExitCase.Errored(original), Some(finalizerError)) if original ne finalizerError =>
+          ZIO.succeed(original.addSuppressed(finalizerError))
+        case _                                                                                => ZIO.unit
     }

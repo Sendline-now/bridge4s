@@ -7,6 +7,7 @@ import scala.util.control.NonFatal
 import scala.concurrent.duration.FiniteDuration
 
 import kyo.*
+import kyo.kernel.internal.Pending
 
 import runtime4s.streams.{StreamBridge, Streamable}
 import runtime4s.internal.{ChunkFold, ChunkSource, FutureFailure, ThreadCall}
@@ -26,8 +27,8 @@ private final class KyoStreamable[A](val emitTag: Tag[Emit[Chunk[A]]]) extends S
 private object KyoEffect extends AsyncEffect[KIO]:
   def pure[A](a: A): KIO[A]                             = a
   def delay[A](a: => A): KIO[A]                         = Sync.defer(failing(a))
-  def map[A, B](fa: KIO[A])(f: A => B): KIO[B]          = Sync.defer(fa.map(a => failing(f(a))))
-  def flatMap[A, B](fa: KIO[A])(f: A => KIO[B]): KIO[B] = Sync.defer(fa.map(a => failing(f(a))))
+  def map[A, B](fa: KIO[A])(f: A => B): KIO[B]          = deferred(fa).map(a => failing(f(a)))
+  def flatMap[A, B](fa: KIO[A])(f: A => KIO[B]): KIO[B] = deferred(fa).map(a => failing(f(a)))
   def raiseError[A](error: Throwable): KIO[A]           = Abort.fail(error)
   override def suspend[A](fa: => KIO[A]): KIO[A]        = Sync.defer(failing(fa))
   override def monotonic: KIO[FiniteDuration]           = Clock.nowMonotonic.map(now => FiniteDuration(now.toNanos, TimeUnit.NANOSECONDS))
@@ -43,6 +44,16 @@ private object KyoEffect extends AsyncEffect[KIO]:
     }
 
   def handleErrorWith[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] = Sync.defer(recovering(fa)(f))
+
+  override def attempt[A](fa: KIO[A]): KIO[Either[Throwable, A]] =
+    Abort.run[Throwable](fa).map { result =>
+      result.foldError(
+        value => Right(value),
+        _.failureOrPanic match
+          case interrupted: Interrupted => Abort.panic(interrupted)
+          case error                    => Left(error),
+      )
+    }
 
   private def recovering[A](fa: KIO[A])(f: Throwable => KIO[A]): KIO[A] =
     Abort.run[Throwable](fa).map { result =>
@@ -71,10 +82,21 @@ private object KyoEffect extends AsyncEffect[KIO]:
   def fromCompletableFuture[A](future: => CompletableFuture[A]): KIO[A] =
     suspend {
       val started = future
-      recovering(Sync.ensure(Sync.defer(if !started.isDone then started.cancel(true): Unit))(Async.fromCompletableFuture(started))) { error =>
-        raiseError(FutureFailure.cause(error))
-      }
+      if started.isDone then Abort.get(started.handle(settled[A]).join())
+      else
+        Sync.ensure(Sync.defer(if !started.isDone then started.cancel(true): Unit)) {
+          Sync.Unsafe.defer {
+            val promise = Promise.Unsafe.init[A, Abort[Throwable]]()
+            started.whenComplete((value, error) => promise.completeDiscard(settled(value, error))): Unit
+            promise.safe.get
+          }
+        }
     }
+
+  private def settled[A](value: A, error: Throwable | Null): Result[Throwable, A] =
+    error match
+      case null              => Result.succeed(value)
+      case failed: Throwable => Result.fail(FutureFailure.cause(failed))
 
   def start[A](fa: KIO[A]): KIO[runtime4s.Fiber[KIO, A]] = started(fa)
 
@@ -97,7 +119,7 @@ private object KyoEffect extends AsyncEffect[KIO]:
   def uncancelable[A](fa: KIO[A]): KIO[A] =
     Sync.defer {
       val claim = Claim()
-      guaranteeCase(claim.uninterruptible(fa))(_ => claim.ended)
+      Scope.run(Scope.ensure(claim.ended).andThen(claim.uninterruptible(fa)))
     }
 
   def guaranteeCase[A](fa: KIO[A])(finalizer: ExitCase => KIO[Unit]): KIO[A] =
@@ -107,11 +129,9 @@ private object KyoEffect extends AsyncEffect[KIO]:
 
       val guarded: KIO[A] = Scope.run(
         Scope.ensure {
-          Async.uninterruptible(
-            handleErrorWith(runFinalizer(ended.get, finalizer)) { error =>
-              delay(finalizerFailure.set(Present(error)))
-            }
-          )
+          handleErrorWith(runFinalizer(ended.get, finalizer)) { error =>
+            delay(finalizerFailure.set(Present(error)))
+          }
         }.andThen {
           Abort.run[Throwable](fa).map { result =>
             ended.set(exitCaseOf(result))
@@ -186,6 +206,11 @@ private object KyoEffect extends AsyncEffect[KIO]:
         case _: Interrupted => ExitCase.Canceled
         case error          => ExitCase.Errored(error),
     )
+
+  private def deferred[A](fa: KIO[A]): KIO[A] =
+    fa match
+      case _: Pending[?, ?] => fa
+      case _                => Sync.defer(fa)
 
   private inline def failing[A](inline fa: KIO[A]): KIO[A] =
     try fa
