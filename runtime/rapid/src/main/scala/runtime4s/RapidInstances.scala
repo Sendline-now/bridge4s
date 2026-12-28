@@ -1,5 +1,6 @@
 package runtime4s
 
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit, TimeoutException}
 
@@ -12,7 +13,7 @@ import rapid.task.{Pure, Taskable, UnitTask}
 import rapid.{Pull, Step, Stream, Task}
 
 import runtime4s.streams.{StreamBridge, Streamable}
-import runtime4s.internal.{AnyStreamable, ChunkFold, ChunkSource, FutureFailure, ThreadCall}
+import runtime4s.internal.{AnyStreamable, ChunkFold, ChunkSource, FutureFailure, ThreadCall, TimeSlice}
 
 trait RapidInstances:
   given rapidEffect: AsyncEffect[Task]                = RapidEffect
@@ -47,38 +48,35 @@ private object RapidEffect extends AsyncEffect[Task]:
     if waitsOnThreads then Task(body) else ThreadCall[Task, A](body)(using this)
 
   def fromCompletableFuture[A](future: => CompletableFuture[A]): Task[A] =
-    if waitsOnThreads then Task(canceling(future)(_.get())) else Task.defer(polling(future))
+    if waitsOnThreads then Task(holding(future)) else Task.defer(polling(future))
 
-  private def canceling[A, B](started: CompletableFuture[A])(wait: CompletableFuture[A] => B): B =
-    try wait(started)
+  private def resultOf[A](started: CompletableFuture[A]): A =
+    try started.get()
+    catch case failed: (ExecutionException | CancellationException) => throw FutureFailure.whileWaiting(failed)
+
+  private def holding[A](started: CompletableFuture[A]): A =
+    try resultOf(started)
     catch
-      case interrupted: InterruptedException                    =>
+      case interrupted: InterruptedException =>
         started.cancel(true): Unit
         throw interrupted
-      case failed: (ExecutionException | CancellationException) => throw FutureFailure.whileWaiting(failed)
 
-  private def briefly[A](started: CompletableFuture[A]): Option[A] =
-    try Some(started.get(ShortestWait.toNanos, TimeUnit.NANOSECONDS))
-    catch case _: TimeoutException => None
+  private def briefly(started: CompletableFuture[?]): Unit =
+    try started.get(ShortestWait.toNanos, TimeUnit.NANOSECONDS): Unit
+    catch case _: (TimeoutException | InterruptedException | ExecutionException | CancellationException) => ()
 
   private def polling[A](started: CompletableFuture[A]): Task[A] =
-    val waited = Task(canceling(started)(briefly)).flatMap {
-      case Some(value) => Task.pure(value)
-      case None        => interruptibly(started.isDone)(Task(canceling(started)(_.get())))
-    }
-
-    waited.handleError { error =>
+    Task(briefly(started)).flatMap(_ => interruptibly(started.isDone)(Task(resultOf(started)))).handleError { error =>
       if error.isInstanceOf[InterruptedException] then started.cancel(true): Unit
       Task.error(error)
     }
-  end polling
 
   def start[A](fa: Task[A]): Task[Fiber[Task, A]] =
     fa.start.map { fiber =>
       val done = AtomicBoolean(false)
       fiber.onComplete(_ => done.set(true))
       new Fiber[Task, A]:
-        def cancel: Task[Unit] = uncancelable(ending(fiber))
+        def cancel: Task[Unit] = leaving(ending(fiber))
         def join: Task[A]      =
           interruptibly(done.get)(waitFor(fiber)).map {
             case Success(value)                   => value
@@ -90,11 +88,15 @@ private object RapidEffect extends AsyncEffect[Task]:
   private def ending(fiber: rapid.Fiber[?]): Task[Unit] =
     def canceling(pause: FiniteDuration): Task[Unit] =
       fiber.cancel.flatMap { running =>
-        if waitsOnThreads || !running
-        then Task.unit
-        else Task.sleep(pause).flatMap(_ => canceling(longer(pause)))
+        if running
+        then Task.sleep(pause).flatMap(_ => canceling(longer(pause)))
+        else fiber.join.attempt.map(_ => ())
       }
-    canceling(Duration.Zero).flatMap(_ => fiber.join.attempt.map(_ => ()))
+
+    if waitsOnThreads
+    then fiber.cancel.map(_ => awaitThroughInterrupts(fiber))
+    else shielded(canceling(Duration.Zero))
+  end ending
 
   def race[A, B](first: Task[A], second: Task[B]): Task[Either[A, B]] =
     first.start.flatMap { one =>
@@ -109,23 +111,31 @@ private object RapidEffect extends AsyncEffect[Task]:
         one.onComplete(outcome => settle(outcome.map(Left(_))))
         other.onComplete(outcome => settle(outcome.map(Right(_))))
         interruptibly(done.get)(settled).attempt.flatMap { outcome =>
-          leaving(shielded(ending(one).flatMap(_ => ending(other))).map(_ => outcome.get))
+          leaving(ending(one).flatMap(_ => ending(other)).map(_ => outcome.get))
         }
       }
     }
 
-  override def tailRecM[A, B](initial: A)(f: A => Task[Either[A, B]]): Task[B] =
-    Task.defer(if Thread.interrupted() then raiseCancellation.flatMap(_ => f(initial)) else f(initial)).flatMap {
-      case Left(next)   => tailRecM(next)(f)
+  override def tailRecM[A, B](initial: A)(f: A => Task[Either[A, B]]): Task[B] = Task.defer(looping(initial, TimeSlice())(f))
+
+  private def looping[A, B](state: A, slice: TimeSlice)(f: A => Task[Either[A, B]]): Task[B] =
+    Task.defer {
+      if Thread.interrupted() then raiseCancellation.flatMap(_ => f(state))
+      else if slice.isOver() then yielding.flatMap(_ => f(state))
+      else f(state)
+    }.flatMap {
+      case Left(next)   => looping(next, slice)(f)
       case Right(value) => Task.pure(value)
     }
 
+  private def yielding: Task[Unit] = if waitsOnThreads then Task(LockSupport.parkNanos(1)) else Task(()).start.flatMap(_.join)
+
   private def raiseCancellation: Task[Unit] = if waitsOnThreads then Task.error(InterruptedException()) else Task.sleep(Duration.Zero)
 
-  private def checkpoint: Task[Unit] =
-    if waitsOnThreads then Task.defer(if Thread.interrupted() then raiseCancellation else Task.unit) else raiseCancellation
+  private def checkpoint: Task[Unit] = Task.defer(if waitsOnThreads && Thread.interrupted() then raiseCancellation else Task.unit)
 
-  private def leaving[A](region: Task[A]): Task[A] = region.attempt.flatMap(outcome => checkpoint.map(_ => outcome.get))
+  private def leaving[A](region: Task[A]): Task[A] =
+    if waitsOnThreads then region.attempt.flatMap(outcome => checkpoint.map(_ => outcome.get)) else region
 
   def uncancelable[A](fa: Task[A]): Task[A] =
     fa match

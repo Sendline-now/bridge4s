@@ -1,5 +1,6 @@
 package runtime4s
 
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{CancellationException, CompletableFuture, ExecutionException}
 
 import scala.annotation.tailrec
@@ -10,7 +11,7 @@ import ox.flow.Flow
 import ox.{Ox, checkInterrupt, forkCancellable, forkUnsupervised, raceResult, unsupervised}
 
 import runtime4s.streams.{StreamBridge, Streamable}
-import runtime4s.internal.{AnyStreamable, ChunkFold, FutureFailure}
+import runtime4s.internal.{AnyStreamable, ChunkFold, FutureFailure, TimeSlice}
 
 type Direct[A]     = Ox ?=> A
 type DirectFlow[A] = Ox ?=> Flow[A]
@@ -47,9 +48,12 @@ private object OxEffect extends AsyncEffect[Direct]:
       case Left(error)  => f(error)
 
   override def tailRecM[A, B](initial: A)(f: A => Direct[Either[A, B]]): Direct[B] =
+    val slice = TimeSlice()
+
     @tailrec
     def loop(state: A): B =
       checkInterrupt()
+      if slice.isOver() then LockSupport.parkNanos(1)
       (f(state): Either[A, B]) match
         case Left(next)   => loop(next)
         case Right(value) => value

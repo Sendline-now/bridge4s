@@ -9,6 +9,8 @@ import runtime4s.{AsyncEffect, ExitCase, Fiber}
 
 abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends EffectBehavior[F]:
 
+  protected val stopsWhereUncancelableEnds: Boolean = true
+
   protected def eventually(condition: => Boolean): F[Unit] =
     F.tailRecM(1000) { left =>
       if condition then F.pure(Right(()))
@@ -189,6 +191,20 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield ended shouldBe true
     }
 
+    "stop more loops that never wait than there are threads" in {
+      val loops = Runtime.getRuntime.availableProcessors * 2 + 8
+      for stopped <- run(for
+                       fibers <- F.tailRecM(List.empty[Fiber[F, Nothing]]) { started =>
+                                   if started.size == loops
+                                   then F.pure(Right(started))
+                                   else F.map(F.start(F.forever(F.unit)))(fiber => Left(fiber :: started))
+                                 }
+                       _      <- F.sleep(20.millis)
+                       _      <- F.foreach(fibers)(_.cancel)
+                     yield fibers.size)
+      yield stopped shouldBe loops
+    }
+
     "not recover from a cancellation" in {
       val recovered = AtomicInteger(0)
       val note      = F.delay(recovered.incrementAndGet(): Unit)
@@ -237,7 +253,11 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
                    _     <- fiber.cancel
                  yield ()
                })
-      yield steps.get.reverse shouldBe List("committed", "failed", "acquired", "released", "finalized", "called")
+      yield
+        val ends      = List("committed", "failed", "acquired", "released", "finalized", "called")
+        val continued = List("published", "recovered", "used", "continued", "answered")
+        steps.get.reverse.filterNot(continued.contains) shouldBe ends
+        if stopsWhereUncancelableEnds then steps.get.filter(continued.contains) shouldBe Nil else succeed
     }
 
     "release what it acquires while it is being canceled" in {

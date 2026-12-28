@@ -51,7 +51,7 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 7. Canceling `interruptible` interrupts its body, canceling `blocking` does not, and both wait until the body has ended.
 8. `race` returns the first result, whether a value or an error, after it has canceled the other side and that side has ended. A canceled `race` ends after both sides. So a resource around a `race` is never closed under a side that still uses it.
 9. `Fiber.cancel` returns after the finalizers of the fiber, also when it is called again after the first caller was canceled. `Fiber.join` of a canceled fiber raises a `CancellationException`. Canceling whoever joins a fiber leaves the fiber running.
-10. `tailRecM`, `forever` and `foreach` use constant stack and memory, and can be canceled between two steps even if no step ever waits.
+10. `tailRecM`, `forever` and `foreach` use constant stack and memory, and can be canceled between two steps even if no step ever waits. A long loop lets others run.
 11. A stream opens its source when it runs, calls `pull` anew for every chunk, hands over a chunk before pulling the next one, does not pull after the end, and closes the source once.
 12. When a source ends, or a pull fails, the source is closed before the stream goes on, and rule 4 holds for an error of that release.
 13. `null` is a value like any other, so a `CompletableFuture[Void]` works. A `sleep` of zero or less returns at once.
@@ -62,7 +62,7 @@ The interface is in `runtime4s-core`: it is small, and every library needs the c
 
 **rapid on Java 17.** rapid cancels by interrupting a thread, and before Java 21 it runs on a pool where a waiting task has no thread. There a wait for a future holds its thread for up to 5 ms, then checks the future at growing pauses of up to 50 ms, so that it can be canceled. A future that takes longer than 5 ms is noticed that much later.
 
-A cancellation that comes while a fiber has no thread is not delivered by rapid until that fiber sleeps. So `cancel` repeats it until the fiber has ended, and `uncancelable`, `blocking`, `bracketCase` and finalizers ask rapid for it with a sleep of zero. Such a sleep takes about 25 µs, and a `bracket` has two.
+A cancellation that comes while a fiber has no thread is not delivered by rapid until that fiber sleeps. So `cancel` repeats it until the fiber has ended. A fiber that waits for the end of `uncancelable`, `blocking`, an acquisition or a finalizer has no thread either, and rapid does not tell it that it was canceled. There rule 5 holds only in part: what was acquired is released, but the fiber goes on until its next sleep, wait or loop step.
 
 **Fatal errors.** An error that `scala.util.control.NonFatal` does not match, such as an `OutOfMemoryError` or a `LinkageError`, is left to the runtime. Some raise it as an error of the effect, some end the fiber with it, and the cats-effect runtime shuts down. There is no promise that finalizers run.
 
