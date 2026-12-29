@@ -6,7 +6,7 @@ object Dependencies {
     val scala3     = "3.9.0"
     val scala3Next = "3.10.1"
 
-    val catsEffect = "3.7.1"
+    val catsEffect = "3.7.2"
     val fs2        = "3.16.0"
     val zio        = "2.1.28"
     val kyo        = "1.0.0-RC7"

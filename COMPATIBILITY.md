@@ -17,7 +17,7 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 | Module | Version in this build |
 | --- | --- |
 | `runtime4s-core` | none |
-| `runtime4s-cats` | `cats-effect-kernel` 3.7.1 |
+| `runtime4s-cats` | `cats-effect-kernel` 3.7.2 |
 | `runtime4s-fs2` | `fs2-core` 3.16.0 |
 | `runtime4s-zio` | `zio` 2.1.28 |
 | `runtime4s-zio-streams` | `zio-streams` 2.1.28 |
