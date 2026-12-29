@@ -12,7 +12,7 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 | `ox` | 21 | 21, 25 |
 | `kyo` | 17, but Kyo itself needs 25 | 25 |
 
-## Dependencies for 0.1.0
+## Dependencies for 1.0.0
 
 | Module | Version in this build |
 | --- | --- |
@@ -27,13 +27,13 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 
 ## Compatibility policy
 
-Artifacts use `early-semver`: during `0.x` a minor release may change the public API, a patch release may not. From
-0.1.1 on MiMa checks each patch release against the first one. `bridge4s-kyo` is excluded while Kyo is a release
-candidate.
+Artifacts use `early-semver`: a minor or a patch release keeps the public API, only a major one may change it. From
+1.0.1 on MiMa checks each release against the ones before it. `bridge4s-kyo` is excluded while Kyo is a release
+candidate: a new version of Kyo may change it in a minor release.
 
 A new operation in `Effect` or `AsyncEffect` gets a default implementation where one is possible, so that instances
 written outside this repository keep compiling.
 
 The package `bridge4s.internal` is shared by the modules of this repository. It is public only so that MiMa checks it:
-a `bridge4s-cats` must keep working with a newer patch of `bridge4s-core`. Do not use it. A minor release may change it
-without a note in the changelog.
+a `bridge4s-cats` must keep working with a newer minor release of `bridge4s-core`. Do not use it: what is added to it
+gets no note in the changelog.

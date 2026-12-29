@@ -39,7 +39,7 @@ streams.
 The library depends on the core only:
 
 ```scala
-libraryDependencies += "now.sendline" %% "bridge4s-core" % "0.1.0"
+libraryDependencies += "now.sendline" %% "bridge4s-core" % "1.0.0"
 ```
 
 Ask for `Effect[F]` to describe work, or for `AsyncEffect[F]` when it has to sleep, race, start a fiber, wait for a
