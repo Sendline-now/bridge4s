@@ -1,19 +1,20 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logos/runtime4s-dark.svg">
-    <img src="logos/runtime4s-light.svg" alt="runtime4s" height="96">
+    <source media="(prefers-color-scheme: dark)" srcset="logos/bridge4s-dark.svg">
+    <img src="logos/bridge4s-light.svg" alt="bridge4s" height="96">
   </picture>
 </p>
 
-# runtime4s
+# bridge4s
 
 One interface for cats-effect, ZIO, Kyo, rapid and ox, with their streams. It is for authors of Scala 3 libraries:
 write the library once, and its users run it on the runtime they already have.
 
-Applications do not need it: use your runtime directly.
+Applications do not need it: use your runtime directly. It does not turn the effects of one runtime into those of another
+either: a program stays on the one it has chosen.
 
-[![CI](https://github.com/sendline-now/runtime4s/actions/workflows/ci.yml/badge.svg)](https://github.com/sendline-now/runtime4s/actions/workflows/ci.yml)
-[![Maven Central](https://img.shields.io/maven-central/v/now.sendline/runtime4s-core_3?color=blue)](https://central.sonatype.com/search?q=runtime4s)
+[![CI](https://github.com/sendline-now/bridge4s/actions/workflows/ci.yml/badge.svg)](https://github.com/sendline-now/bridge4s/actions/workflows/ci.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/now.sendline/bridge4s-core_3?color=blue)](https://central.sonatype.com/search?q=bridge4s)
 [![Scala 3](https://img.shields.io/badge/Scala-3-blue)](https://www.scala-lang.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
@@ -21,14 +22,14 @@ Applications do not need it: use your runtime directly.
 
 | Module | Runtime | Stream | Java |
 | --- | --- | --- | --- |
-| `runtime4s-core` | the interfaces, no dependencies | | 17 |
-| `runtime4s-cats` | any `F` with `Sync` or `Async` | | 17 |
-| `runtime4s-fs2` | adds fs2 to `runtime4s-cats` | `fs2.Stream` | 17 |
-| `runtime4s-zio` | `zio.Task` | | 17 |
-| `runtime4s-zio-streams` | adds ZIO Streams to `runtime4s-zio` | `ZStream` | 17 |
-| `runtime4s-kyo` | `KIO[A] = A < (Async & Abort[Throwable])` | `kyo.Stream` | 25 |
-| `runtime4s-rapid` | `rapid.Task` | `rapid.Stream` | 17 |
-| `runtime4s-ox` | `Direct[A] = Ox ?=> A` | `ox.flow.Flow` | 21 |
+| `bridge4s-core` | the interfaces, no dependencies | | 17 |
+| `bridge4s-cats` | any `F` with `Sync` or `Async` | | 17 |
+| `bridge4s-fs2` | adds fs2 to `bridge4s-cats` | `fs2.Stream` | 17 |
+| `bridge4s-zio` | `zio.Task` | | 17 |
+| `bridge4s-zio-streams` | adds ZIO Streams to `bridge4s-zio` | `ZStream` | 17 |
+| `bridge4s-kyo` | `KIO[A] = A < (Async & Abort[Throwable])` | `kyo.Stream` | 25 |
+| `bridge4s-rapid` | `rapid.Task` | `rapid.Stream` | 17 |
+| `bridge4s-ox` | `Direct[A] = Ox ?=> A` | `ox.flow.Flow` | 21 |
 
 fs2 and ZIO Streams are separate modules because they are separate dependencies. Kyo, rapid and ox bring their own
 streams.
@@ -38,7 +39,7 @@ streams.
 The library depends on the core only:
 
 ```scala
-libraryDependencies += "now.sendline" %% "runtime4s-core" % "0.1.0"
+libraryDependencies += "now.sendline" %% "bridge4s-core" % "0.1.0"
 ```
 
 Ask for `Effect[F]` to describe work, or for `AsyncEffect[F]` when it has to sleep, race, start a fiber, wait for a
@@ -47,7 +48,7 @@ Ask for `Effect[F]` to describe work, or for `AsyncEffect[F]` when it has to sle
 ```scala
 import scala.concurrent.duration.*
 
-import runtime4s.AsyncEffect
+import bridge4s.AsyncEffect
 
 final class Retry[F[*]](attempts: Int, pause: FiniteDuration)(using F: AsyncEffect[F]):
   def apply[A](action: F[A]): F[A] =
@@ -62,30 +63,30 @@ final class Retry[F[*]](attempts: Int, pause: FiniteDuration)(using F: AsyncEffe
 
 ## Use it on a runtime
 
-An application adds the module of its runtime and imports the instances. On cats-effect that is `runtime4s-cats`:
+An application adds the module of its runtime and imports the instances. On cats-effect that is `bridge4s-cats`:
 
 ```scala
 import scala.concurrent.duration.*
 
 import cats.effect.IO
 
-import runtime4s.CatsInstances.given
+import bridge4s.CatsInstances.given
 
 object CatsRetry:
   def page(load: IO[String]): IO[String] =
     Retry[IO](attempts = 3, pause = 100.millis)(load)
 ```
 
-On ox, with `runtime4s-ox`, the same library takes plain code inside a scope:
+On ox, with `bridge4s-ox`, the same library takes plain code inside a scope:
 
 ```scala
 import scala.concurrent.duration.*
 
 import ox.supervised
 
-import runtime4s.Direct
+import bridge4s.Direct
 
-import runtime4s.OxInstances.given
+import bridge4s.OxInstances.given
 
 object OxRetry:
   def page(load: () => String): String =
@@ -94,13 +95,13 @@ object OxRetry:
 
 | Runtime | Import |
 | --- | --- |
-| cats-effect | `runtime4s.CatsInstances.given` |
-| cats-effect with fs2 | `runtime4s.Fs2Instances.given` |
-| ZIO | `runtime4s.ZioInstances.given` |
-| ZIO with ZIO Streams | `runtime4s.ZioStreamsInstances.given` |
-| Kyo | `runtime4s.KyoInstances.given` |
-| rapid | `runtime4s.RapidInstances.given` |
-| ox | `runtime4s.OxInstances.given` |
+| cats-effect | `bridge4s.CatsInstances.given` |
+| cats-effect with fs2 | `bridge4s.Fs2Instances.given` |
+| ZIO | `bridge4s.ZioInstances.given` |
+| ZIO with ZIO Streams | `bridge4s.ZioStreamsInstances.given` |
+| Kyo | `bridge4s.KyoInstances.given` |
+| rapid | `bridge4s.RapidInstances.given` |
+| ox | `bridge4s.OxInstances.given` |
 
 ## Streams
 
@@ -110,8 +111,8 @@ chunks. This one loads pages until the first empty one:
 ```scala
 import java.util.concurrent.atomic.AtomicInteger
 
-import runtime4s.Effect
-import runtime4s.streams.{StreamBridge, Streamable}
+import bridge4s.Effect
+import bridge4s.streams.{StreamBridge, Streamable}
 
 final class Pages[F[*], S[*]](using F: Effect[F], streams: StreamBridge[F, S]):
   def rows[A](load: Int => F[Vector[A]])(using Streamable[S, A]): S[A] =
@@ -124,9 +125,9 @@ final class Pages[F[*], S[*]](using F: Effect[F], streams: StreamBridge[F, S]):
 import fs2.Stream
 import cats.effect.IO
 
-import runtime4s.Fs2Stream
+import bridge4s.Fs2Stream
 
-import runtime4s.Fs2Instances.given
+import bridge4s.Fs2Instances.given
 
 object Fs2Pages:
   def names(load: Int => IO[Vector[String]]): Stream[IO, String] =
@@ -136,13 +137,13 @@ object Fs2Pages:
 ## Give your users one import
 
 Every object with instances has a trait of the same name. Extend it in a module of your library, and its users never
-see runtime4s:
+see bridge4s:
 
 ```scala
 object MyLibrary:
-  type Effect[F[*]] = runtime4s.AsyncEffect[F]
+  type Effect[F[*]] = bridge4s.AsyncEffect[F]
 
-  object ZioInstances extends runtime4s.ZioInstances
+  object ZioInstances extends bridge4s.ZioInstances
 ```
 
 ## What it promises
@@ -161,13 +162,13 @@ and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
 * **Native rapid streams stop late.** `take(n)` waits for one more element, `takeWhile` after `flatMap` ends only the
   inner stream, and a `flatMap` that stops early leaves inner sources open. `foldChunks` has none of these problems. See
   [DESIGN.md](DESIGN.md).
-* **Kyo is a release candidate,** so `runtime4s-kyo` may break with any of its versions.
+* **Kyo is a release candidate,** so `bridge4s-kyo` may break with any of its versions.
 
 ## Requirements
 
 Scala 3.9 or newer, and the Java version of the module. [COMPATIBILITY.md](COMPATIBILITY.md) lists the tested versions,
 [CHANGELOG.md](CHANGELOG.md) the changes. Every code block on this page is a
-[compiled source](examples/src/main/scala/runtime4s/examples).
+[compiled source](examples/src/main/scala/bridge4s/examples).
 
 ## Contributing
 

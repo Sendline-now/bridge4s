@@ -13,8 +13,8 @@ lazy val checkedJdk: Int = {
 
   if (major < requiredJdk) {
     sys.error(
-      s"runtime4s requires JDK $requiredJdk or newer; this build is running on JDK $running. " +
-        "kyo ships Java 25 class files, so runtime4s-kyo cannot be compiled by an older JDK. " +
+      s"bridge4s requires JDK $requiredJdk or newer; this build is running on JDK $running. " +
+        "kyo ships Java 25 class files, so bridge4s-kyo cannot be compiled by an older JDK. " +
         "Point JAVA_HOME at a JDK 25 install (`cs java --jvm 25`, or `brew install openjdk@25`) and retry."
     )
   }
@@ -27,7 +27,7 @@ Global / onLoad := {
   (Global / onLoad).value
 }
 
-lazy val olderJdk: Option[File] = sys.env.get("RUNTIME4S_TEST_JAVA_HOME").map(file)
+lazy val olderJdk: Option[File] = sys.env.get("BRIDGE4S_TEST_JAVA_HOME").map(file)
 
 lazy val olderJdkSettings = olderJdk.toSeq.flatMap { home =>
   Seq(
@@ -67,7 +67,7 @@ lazy val commonSettings = olderJdkSettings ++ Seq(
   organization           := "now.sendline",
   organizationName       := "Sendline",
   organizationHomepage   := Some(uri("https://oss.sendline.now/")),
-  homepage               := Some(uri("https://oss.sendline.now/runtime4s/")),
+  homepage               := Some(uri("https://oss.sendline.now/bridge4s/")),
   description            := "One interface for cats-effect, ZIO, Kyo, rapid and ox",
   version                := "0.1.0",
   versionScheme          := Some("early-semver"),
@@ -81,8 +81,8 @@ lazy val commonSettings = olderJdkSettings ++ Seq(
   publishTo              := localStaging.value,
   scmInfo                := Some(
     ScmInfo(
-      uri("https://github.com/Sendline-now/runtime4s"),
-      "git@github.com:Sendline-now/runtime4s.git",
+      uri("https://github.com/Sendline-now/bridge4s"),
+      "git@github.com:Sendline-now/bridge4s.git",
     )
   ),
   developers             := List(
@@ -122,7 +122,7 @@ lazy val commonSettings = olderJdkSettings ++ Seq(
 lazy val unpublished = Seq(publish / skip := true, mimaPreviousArtifacts := Set.empty)
 
 def module(id: String, path: String): Project =
-  Project(id, file(path)).settings(commonSettings).settings(name := s"runtime4s-$id")
+  Project(id, file(path)).settings(commonSettings).settings(name := s"bridge4s-$id")
 
 lazy val core = module("core", "core")
 
@@ -182,7 +182,7 @@ lazy val root = project
   .settings(commonSettings)
   .settings(unpublished)
   .settings(
-    name                 := "runtime4s",
+    name                 := "bridge4s",
     checkVulnerabilities := Def.uncached {
       val artifacts = publishedDependencies.all(ScopeFilter(inAggregates(ThisProject))).value.flatten.distinct
       val found     = Vulnerabilities.of(artifacts)
