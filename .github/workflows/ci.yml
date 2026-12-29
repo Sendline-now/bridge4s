@@ -97,8 +97,8 @@ jobs:
         shell: bash
         run: |
           home="$JAVA_HOME_${{ matrix.java }}_X64"
-          echo "RUNTIME4S_TEST_JAVA_HOME=$home" >> "$GITHUB_ENV"
-          shown=$(RUNTIME4S_TEST_JAVA_HOME="$home" sbt "show ${{ matrix.probe }} / Test / javaHome")
+          echo "BRIDGE4S_TEST_JAVA_HOME=$home" >> "$GITHUB_ENV"
+          shown=$(BRIDGE4S_TEST_JAVA_HOME="$home" sbt "show ${{ matrix.probe }} / Test / javaHome")
           echo "$shown"
           grep -F "$home" <<< "$shown"
 

@@ -36,7 +36,7 @@ partial chunk. Steps that have run are not undone. Empty chunks of a source are 
 
 `Streamable[S, A]` is evidence that elements of type `A` can be streamed. It carries nothing on four runtimes. Kyo needs a `Tag` of the element type, which can only be derived where that type is known, so a generic library asks its caller for a `Streamable`.
 
-The interface is in `runtime4s-core`: it is small, and every library needs the core anyway.
+The interface is in `bridge4s-core`: it is small, and every library needs the core anyway.
 
 ## Promises
 
