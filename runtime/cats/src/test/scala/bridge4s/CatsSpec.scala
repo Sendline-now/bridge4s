@@ -13,9 +13,13 @@ import bridge4s.CatsInstances.given
 import bridge4s.behavior.{AsyncEffectBehavior, EffectBehavior}
 
 final class CatsSpec extends AsyncEffectBehavior[IO]:
+  override protected val interruptsOnce: Boolean = false
+
   protected def run[A](fa: IO[A]): Future[A] = fa.unsafeToFuture()
 
 final class DelegatingSpec extends AsyncEffectBehavior[IO](using DelegatingEffect(AsyncEffect[IO])):
+  override protected val interruptsOnce: Boolean = false
+
   protected def run[A](fa: IO[A]): Future[A] = fa.unsafeToFuture()
 
   "A delegating effect" should {
@@ -35,7 +39,7 @@ final class DelegatingSpec extends AsyncEffectBehavior[IO](using DelegatingEffec
       }
 
       composed.map(_.getName).toSet shouldBe
-        Set("unit", "void", "forever", "whenA", "fromEither", "guarantee", "bracket", "onError", "foreach", "runFinalizer")
+        Set("unit", "void", "forever", "whenA", "fromEither", "guarantee", "bracket", "recoverWith", "onError", "foreach", "runFinalizer", "timeout", "timeoutTo")
     }
   }
 

@@ -25,9 +25,10 @@ open class DelegatingEffect[F[*]](underlying: AsyncEffect[F]) extends AsyncEffec
   def bracketCase[A, B](acquire: F[A])(use: A => F[B])(release: (A, ExitCase) => F[Unit]): F[B] =
     underlying.bracketCase(acquire)(use)(release)
 
-  override def suspend[A](fa: => F[A]): F[A]                             = underlying.suspend(fa)
-  override def attempt[A](fa: F[A]): F[Either[Throwable, A]]             = underlying.attempt(fa)
-  override def attemptAll[A](fa: F[A]): F[Either[Throwable, A]]          = underlying.attemptAll(fa)
-  override def monotonic: F[FiniteDuration]                              = underlying.monotonic
-  override def realTime: F[Instant]                                      = underlying.realTime
-  override def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] = underlying.tailRecM(initial)(f)
+  def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] = underlying.tailRecM(initial)(f)
+
+  override def suspend[A](fa: => F[A]): F[A]                    = underlying.suspend(fa)
+  override def attempt[A](fa: F[A]): F[Either[Throwable, A]]    = underlying.attempt(fa)
+  override def attemptAll[A](fa: F[A]): F[Either[Throwable, A]] = underlying.attemptAll(fa)
+  override def monotonic: F[FiniteDuration]                     = underlying.monotonic
+  override def realTime: F[Instant]                             = underlying.realTime

@@ -8,6 +8,9 @@ import bridge4s.ZioInstances.given
 import bridge4s.behavior.AsyncEffectBehavior
 
 final class ZioSpec extends AsyncEffectBehavior[Task]:
+  override protected val interruptsOnce: Boolean               = false
+  override protected val interruptibleMayCancelItself: Boolean = true
+
   protected def run[A](fa: Task[A]): Future[A] = ZioSpec.run(fa)
 
   "ZIO" should {

@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReferenc
 
 import scala.concurrent.duration.*
 
+import bridge4s.syntax.*
 import bridge4s.{AsyncEffect, ExitCase}
 import bridge4s.streams.{StreamBridge, Streamable}
 

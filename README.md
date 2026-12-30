@@ -61,6 +61,32 @@ final class Retry[F[*]](attempts: Int, pause: FiniteDuration)(using F: AsyncEffe
     }
 ```
 
+`import bridge4s.syntax.*` adds `map` and `flatMap` to `F[A]`, so steps in a row can be a `for`. This one runs an action
+while it holds the lock of a file:
+
+```scala
+import java.nio.file.Path
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption.{CREATE, WRITE}
+
+import scala.concurrent.duration.FiniteDuration
+
+import bridge4s.AsyncEffect
+import bridge4s.syntax.*
+
+final class Exclusive[F[*]](file: Path, limit: FiniteDuration)(using F: AsyncEffect[F]):
+  def apply[A](action: F[A]): F[A] =
+    F.bracket(F.blocking(FileChannel.open(file, CREATE, WRITE))) { channel =>
+      for
+        _     <- F.timeout(F.interruptible(channel.lock()), limit)
+        value <- action
+      yield value
+    }(channel => F.blocking(channel.close()))
+```
+
+`interruptible` is for a call that a cancellation may interrupt, here the wait for the lock. `blocking` is for one that
+must reach its end, such as closing the file. `timeout` cancels what is late and returns after its finalizers.
+
 ## Use it on a runtime
 
 An application adds the module of its runtime and imports the instances. On cats-effect that is `bridge4s-cats`:
@@ -125,13 +151,13 @@ final class Pages[F[*], S[*]](using F: Effect[F], streams: StreamBridge[F, S]):
 import fs2.Stream
 import cats.effect.IO
 
-import bridge4s.Fs2Stream
+import bridge4s.CatsStream
 
 import bridge4s.Fs2Instances.given
 
 object Fs2Pages:
   def names(load: Int => IO[Vector[String]]): Stream[IO, String] =
-    Pages[IO, Fs2Stream[IO]].rows(load)
+    Pages[IO, CatsStream[IO]].rows(load)
 ```
 
 ## Give your users one import
@@ -146,6 +172,28 @@ object MyLibrary:
   object ZioInstances extends bridge4s.ZioInstances
 ```
 
+Code that uses two such libraries asks for the `Effect` of one of them. Both names mean the same type, so two of them in
+one signature are two instances, and the compiler calls them ambiguous.
+
+## Test a library
+
+`DelegatingEffect` passes every operation to another instance. Extend it to change a few. With this one a test of
+`Retry` with pauses of an hour ends at once:
+
+```scala
+import java.util.concurrent.atomic.AtomicReference
+
+import scala.concurrent.duration.*
+
+import bridge4s.{AsyncEffect, DelegatingEffect}
+
+final class NoWaiting[F[*]](underlying: AsyncEffect[F]) extends DelegatingEffect[F](underlying):
+  private val now: AtomicReference[FiniteDuration] = AtomicReference(Duration.Zero)
+
+  override def monotonic: F[FiniteDuration]             = delay(now.get)
+  override def sleep(duration: FiniteDuration): F[Unit] = delay(now.updateAndGet(_ + duration): Unit)
+```
+
 ## What it promises
 
 Cancellation, finalizers and errors behave the same on every runtime, and one suite of tests checks it. The promises,
@@ -153,10 +201,11 @@ and the places where runtimes differ, are in [DESIGN.md](DESIGN.md).
 
 ## Limitations
 
-* **No laws and no syntax.** This is not a replacement for the cats-effect type classes. It has the operations a client
-  library uses.
+* **No laws and no hierarchy.** This is not a replacement for the cats-effect type classes. It has the operations a client
+  library uses, and `map` and `flatMap` are all the syntax there is.
 * **On ox there is no effect value.** Passing `Direct[A]` to `map` runs it. Loop with `tailRecM`, `forever` or
-  `foreach`, because recursion through `flatMap` uses the stack.
+  `foreach`, because recursion through `flatMap` uses the stack. With `-Wvalue-discard` a result you do not need is
+  dropped with `val _ =`: a `: Unit` after a `Direct[A]` does not silence the warning.
 * **rapid on Java 17 notices some things late:** a slow future by up to 50 ms, and a cancellation that comes inside
   `uncancelable` only at the next sleep, wait or loop step. On Java 21 it does not.
 * **Native rapid streams stop late.** `take(n)` waits for one more element, `takeWhile` after `flatMap` ends only the

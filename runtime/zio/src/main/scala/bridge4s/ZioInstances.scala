@@ -40,6 +40,12 @@ private object ZioEffect extends AsyncEffect[Task]:
       acquire.flatMap(a => finalized(restore(failing(use(a))))(exitCase => release(a, exitCase)))
     }
 
+  def tailRecM[A, B](initial: A)(f: A => Task[Either[A, B]]): Task[B] =
+    flatMap(suspend(f(initial))) {
+      case Left(next)   => tailRecM(next)(f)
+      case Right(value) => pure(value)
+    }
+
   def race[A, B](first: Task[A], second: Task[B]): Task[Either[A, B]] =
     ZIO.transplant { graft =>
       ZIO.uninterruptibleMask { restore =>

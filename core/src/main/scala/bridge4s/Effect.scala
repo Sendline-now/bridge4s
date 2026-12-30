@@ -20,6 +20,7 @@ trait Effect[F[*]]:
   def handleErrorWith[A](fa: F[A])(f: Throwable => F[A]): F[A]
   def guaranteeCase[A](fa: F[A])(finalizer: ExitCase => F[Unit]): F[A]
   def bracketCase[A, B](acquire: F[A])(use: A => F[B])(release: (A, ExitCase) => F[Unit]): F[B]
+  def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B]
 
   def suspend[A](fa: => F[A]): F[A]                    = flatMap(delay(()))(_ => fa)
   def attempt[A](fa: F[A]): F[Either[Throwable, A]]    =
@@ -27,12 +28,6 @@ trait Effect[F[*]]:
   def attemptAll[A](fa: F[A]): F[Either[Throwable, A]] = attempt(fa)
   def monotonic: F[FiniteDuration]                     = delay(FiniteDuration(System.nanoTime(), TimeUnit.NANOSECONDS))
   def realTime: F[Instant]                             = delay(Instant.now())
-
-  def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] =
-    flatMap(suspend(f(initial))) {
-      case Left(next)   => tailRecM(next)(f)
-      case Right(value) => pure(value)
-    }
 
   def unit: F[Unit]                                                             = pure(())
   def void[A](fa: F[A]): F[Unit]                                                = map(fa)(_ => ())
@@ -42,6 +37,9 @@ trait Effect[F[*]]:
   def guarantee[A](fa: F[A])(finalizer: F[Unit]): F[A]                          = guaranteeCase(fa)(_ => finalizer)
   def bracket[A, B](acquire: F[A])(use: A => F[B])(release: A => F[Unit]): F[B] =
     bracketCase(acquire)(use)((a, _) => release(a))
+
+  def recoverWith[A](fa: F[A])(f: PartialFunction[Throwable, F[A]]): F[A] =
+    handleErrorWith(fa)(error => f.applyOrElse(error, raiseError))
 
   def onError[A](fa: F[A])(f: Throwable => F[Unit]): F[A] =
     guaranteeCase(fa) {

@@ -65,6 +65,12 @@ private object KyoEffect extends AsyncEffect[KIO]:
       )
     }
 
+  def tailRecM[A, B](initial: A)(f: A => KIO[Either[A, B]]): KIO[B] =
+    flatMap(suspend(f(initial))) {
+      case Left(next)   => tailRecM(next)(f)
+      case Right(value) => pure(value)
+    }
+
   def race[A, B](first: KIO[A], second: KIO[B]): KIO[Either[A, B]] =
     val sides = flatMap(started(first))(one => map(started(second))(other => (one, other)))
     bracketCase(sides) { (one, other) =>
