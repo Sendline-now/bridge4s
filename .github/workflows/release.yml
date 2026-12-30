@@ -40,12 +40,11 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
-  publish:
-    name: Publish to Maven Central
-    needs: ci
+  vulnerabilities:
+    name: Known vulnerabilities in the dependencies
+    needs: version
     runs-on: ubuntu-latest
-    timeout-minutes: 300
-    environment: maven-central
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +60,27 @@ jobs:
 
       - name: Check the dependencies for known vulnerabilities
         run: sbt checkVulnerabilities
+
+  # The check above has a job of its own: sbt keeps the environment of the step that started it, so in the publish
+  # job no step may start sbt before the one that has the Sonatype credentials.
+  publish:
+    name: Publish to Maven Central
+    needs: [ci, vulnerabilities]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    environment: maven-central
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up sbt
+        uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
 
       - name: Import the signing key
         shell: bash
