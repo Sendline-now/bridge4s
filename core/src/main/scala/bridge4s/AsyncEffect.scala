@@ -18,6 +18,8 @@ trait AsyncEffect[F[*]] extends Effect[F]:
   def uncancelable[A](fa: F[A]): F[A]
   def interruptible[A](body: => A): F[A]
 
+  def startDetached[A](fa: F[A]): F[Fiber[F, A]] = start(fa)
+
   def blocking[A](body: => A): F[A] = uncancelable(interruptible(body))
 
   def timeout[A](fa: F[A], limit: FiniteDuration): F[A] =

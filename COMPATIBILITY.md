@@ -12,7 +12,7 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 | `ox` | 21 | 21, 25 |
 | `kyo` | 17, but Kyo itself needs 25 | 25 |
 
-## Dependencies for 1.0.0
+## Dependencies for 1.0.1
 
 These are the lowest versions an application gets, since the modules bring them. A newer one of the application wins.
 
