@@ -9,4 +9,4 @@
 - `interruptible` and `blocking` in `AsyncEffect`, for code that blocks a thread.
 - `DelegatingEffect`, an instance to extend when a test needs its own clock or its own `sleep`.
 - `StreamBridge` for fs2, ZIO Streams, Kyo, rapid and ox flows.
-- One suite of tests that every runtime passes. [DESIGN.md](DESIGN.md) lists what it promises.
+- One suite of tests that every runtime passes. [DESIGN.md](DESIGN.md) lists the promises.
