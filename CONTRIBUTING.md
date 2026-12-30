@@ -10,7 +10,7 @@ on existing callers.
 Use JDK 25 and `sbt 2.1.4`.
 
 - Compile with `sbt "Test/compile"`.
-- Test with `sbt "testOnly *"`. This includes the check that each code block of the README is a compiled example.
+- Test with `sbt "testOnly *"`. This includes the check that each code block of the README and the guides is a compiled example.
 - Format with `sbt "scalafmtAll; scalafmtSbt"`.
 - Measure a change with `sbt "benchmarks/Jmh/run RuntimeBenchmark.guarantees -p runtime=kyo,kyo-native"`. Each runtime has a
   `-native` twin with some operations replaced by its own, without the promises of `behavior/`. For those the distance between
@@ -28,7 +28,7 @@ Use JDK 25 and `sbt 2.1.4`.
 ## Behavior
 
 A promise in [DESIGN.md](DESIGN.md) has a case in `behavior/`, and every runtime runs that suite. A change of behavior
-starts there. When a runtime cannot keep a promise, the suite and DESIGN.md both say so.
+starts there. When a runtime cannot keep a promise, the suite and [Runtimes](docs/runtimes.md) both say so.
 
 Instances in the traits, such as `CatsInstances`, stay methods or references to an object. Libraries extend these traits, and
 a given that adds a field to one breaks them when they are linked.
