@@ -1,7 +1,7 @@
 package bridge4s
 
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException, TimeUnit, TimeoutException}
 
 import scala.annotation.tailrec
@@ -14,6 +14,8 @@ import rapid.{Pull, Step, Stream, Task}
 
 import bridge4s.streams.{StreamBridge, Streamable}
 import bridge4s.internal.{AnyStreamable, ChunkFold, ChunkSource, FutureFailure, ThreadCall, TimeSlice}
+
+type RapidStream[A] = Stream[A]
 
 trait RapidInstances:
   given rapidEffect: AsyncEffect[Task]                = RapidEffect
@@ -36,13 +38,19 @@ private object RapidEffect extends AsyncEffect[Task]:
   def flatMap[A, B](fa: Task[A])(f: A => Task[B]): Task[B] = fa.flatMap(f)
   def raiseError[A](error: Throwable): Task[A]             = Task.error(error)
   override def suspend[A](fa: => Task[A]): Task[A]         = Task.defer(fa)
-  def sleep(duration: FiniteDuration): Task[Unit]          = Task.sleep(duration)
+  def sleep(duration: FiniteDuration): Task[Unit]          = Task.sleep(wholeMillis(duration))
 
   def handleErrorWith[A](fa: Task[A])(f: Throwable => Task[A]): Task[A] =
     fa.handleError {
       case interrupted: InterruptedException => Task.error(interrupted)
-      case error                             => f(error)
+      case error                             =>
+        try f(error)
+        catch case NonFatal(thrown) => Task.error(thrown)
     }
+
+  private def wholeMillis(duration: FiniteDuration): FiniteDuration =
+    val millis = FiniteDuration(duration.toMillis, TimeUnit.MILLISECONDS)
+    if duration > millis then millis + FiniteDuration(1, TimeUnit.MILLISECONDS) else millis
 
   def interruptible[A](body: => A): Task[A] =
     if waitsOnThreads then Task(body) else ThreadCall[Task, A](body)(using this)
@@ -118,7 +126,7 @@ private object RapidEffect extends AsyncEffect[Task]:
       }
     }
 
-  override def tailRecM[A, B](initial: A)(f: A => Task[Either[A, B]]): Task[B] = Task.defer(looping(initial, TimeSlice())(f))
+  def tailRecM[A, B](initial: A)(f: A => Task[Either[A, B]]): Task[B] = Task.defer(looping(initial, TimeSlice())(f))
 
   private def looping[A, B](state: A, slice: TimeSlice)(f: A => Task[Either[A, B]]): Task[B] =
     Task.defer {
@@ -234,33 +242,65 @@ private object RapidEffect extends AsyncEffect[Task]:
     if interrupted then Thread.currentThread().interrupt()
   end awaitThroughInterrupts
 
+private final class Unread[A](chunk: IndexedSeq[A]):
+  private val position = AtomicInteger(0)
+
+  def next(): Step[A] =
+    if position.get >= chunk.length then Step.Skip
+    else
+      val index = position.getAndIncrement()
+      if index < chunk.length then Step.Emit(chunk(index)) else Step.Skip
+
+private final class Turn:
+  private val taken = AtomicReference(Option.empty[CompletableFuture[Unit]])
+
+  def apply[A](work: => Task[Step[A]]): Task[Step[A]] =
+    Task.defer {
+      val mine = CompletableFuture[Unit]()
+      if taken.compareAndSet(None, Some(mine))
+      then
+        Task.defer(work).attempt.map { outcome =>
+          taken.set(None)
+          mine.complete(()): Unit
+          outcome.get
+        }
+      else
+        taken.get match
+          case Some(other) => RapidEffect.fromCompletableFuture(other.copy()).map(_ => Step.Skip)
+          case None        => Task.pure(Step.Skip)
+    }
+
 private object RapidStreamBridge extends StreamBridge[Task, Stream]:
   private given AsyncEffect[Task] = RapidEffect
 
   private final class Closing(source: ChunkSource[Task, ?, ?]) extends Taskable[Unit]:
-    def toTask: Task[Unit] = RapidEffect.shielded(source.abandon)
+    @volatile private var closed = false
+
+    def isClosed: Boolean = closed
+
+    def toTask: Task[Unit] =
+      Task.defer {
+        closed = true
+        RapidEffect.shielded(source.abandon)
+      }
 
   def unfoldChunks[R, A](
       acquire: Task[R]
   )(release: (R, ExitCase) => Task[Unit])(pull: R => Task[Option[IndexedSeq[A]]])(using Streamable[Stream, A]): Stream[A] =
     Stream(RapidEffect.shielded(acquire).map { resource =>
-      val source          = ChunkSource(resource, release, pull)
-      val closing         = Closing(source)
-      var chunk           = IndexedSeq.empty[A]
-      var position        = 0
-      var ended           = false
-      def next(): Step[A] =
-        if position < chunk.length
-        then
-          position += 1
-          Step.Emit(chunk(position - 1))
-        else Step.Skip
+      val source  = ChunkSource(resource, release, pull)
+      val closing = Closing(source)
+      val turn    = Turn()
+
+      @volatile var unread = Unread(IndexedSeq.empty[A])
+      @volatile var ended  = false
 
       val pulled = source.next.map {
         case Some(more) =>
-          chunk = more
-          position = 0
-          next()
+          val chunk = Unread(more)
+          val first = chunk.next()
+          unread = chunk
+          first
         case None       =>
           ended = true
           Step.Stop
@@ -269,11 +309,12 @@ private object RapidStreamBridge extends StreamBridge[Task, Stream]:
         closing.flatMap(_ => Task.error(error))
       }
 
-      val step = Task.defer {
-        if position < chunk.length then Task.pure(next())
-        else if ended then Task.pure(Step.Stop)
-        else pulled
-      }
+      def next(whenRead: => Task[Step[A]]): Task[Step[A]] =
+        unread.next() match
+          case Step.Skip => if ended || closing.isClosed then Task.pure(Step.Stop) else whenRead
+          case element   => Task.pure(element)
+
+      val step = Task.defer(next(turn(next(pulled))))
 
       Pull(step, closing)
     })

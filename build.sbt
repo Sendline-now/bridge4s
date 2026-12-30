@@ -29,12 +29,10 @@ Global / onLoad := {
 
 lazy val olderJdk: Option[File] = sys.env.get("BRIDGE4S_TEST_JAVA_HOME").map(file)
 
-lazy val olderJdkSettings = olderJdk.toSeq.flatMap { home =>
-  Seq(
-    Test / fork     := true,
-    Test / javaHome := Some(home),
-  )
-}
+lazy val testJvmSettings = Seq(
+  Test / fork := true,
+  Test / javaOptions += "-Xss1m",
+) ++ olderJdk.map(home => Test / javaHome := Some(home))
 
 lazy val sourceLevel = settingKey[String]("Scala -source level the build compiles against")
 
@@ -63,7 +61,7 @@ lazy val withoutTestDependencies = new RuleTransformer(
   }
 )
 
-lazy val commonSettings = olderJdkSettings ++ Seq(
+lazy val commonSettings = testJvmSettings ++ Seq(
   organization           := "now.sendline",
   organizationName       := "Sendline",
   organizationHomepage   := Some(uri("https://oss.sendline.now/")),
@@ -148,7 +146,11 @@ lazy val zioStreams = module("zio-streams", "streams/zio")
   .dependsOn(zio, behavior % Test)
 
 lazy val kyo = module("kyo", "runtime/kyo")
-  .settings(mimaPreviousArtifacts := Set.empty, libraryDependencies += Dependencies.Kyo.core)
+  .settings(
+    versionScheme         := Some("pvp"),
+    mimaPreviousArtifacts := Set.empty,
+    libraryDependencies += Dependencies.Kyo.core,
+  )
   .dependsOn(core, behavior % Test)
 
 lazy val rapid = module("rapid", "runtime/rapid")

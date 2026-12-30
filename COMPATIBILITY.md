@@ -14,7 +14,9 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 
 ## Dependencies for 1.0.0
 
-| Module | Version in this build |
+These are the lowest versions an application gets, since the modules bring them. A newer one of the application wins.
+
+| Module | Version |
 | --- | --- |
 | `bridge4s-core` | none |
 | `bridge4s-cats` | `cats-effect-kernel` 3.7.2 |
@@ -29,10 +31,11 @@ The modules are built with Scala 3.9.0. Building the complete tree requires JDK 
 
 Artifacts use `early-semver`: a minor or a patch release keeps the public API, only a major one may change it. From
 1.0.1 on MiMa checks each release against the ones before it. `bridge4s-kyo` is excluded while Kyo is a release
-candidate: a new version of Kyo may change it in a minor release.
+candidate: a new version of Kyo may change it in a minor release. Its version scheme is `pvp`, so sbt reports an
+application that mixes 1.0 and 1.1 of it.
 
-A new operation in `Effect` or `AsyncEffect` gets a default implementation where one is possible, so that instances
-written outside this repository keep compiling.
+A new operation in `Effect`, `AsyncEffect`, `StreamBridge` or `Fiber` gets a default implementation, so that instances
+written outside this repository keep compiling. One that cannot have a default waits for a major release.
 
 The package `bridge4s.internal` is shared by the modules of this repository. It is public only so that MiMa checks it:
 a `bridge4s-cats` must keep working with a newer minor release of `bridge4s-core`. Do not use it: what is added to it

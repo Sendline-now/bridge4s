@@ -1,6 +1,6 @@
 package bridge4s
 
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.{CompletableFuture, TimeoutException}
 
 import scala.annotation.implicitNotFound
 import scala.concurrent.duration.FiniteDuration
@@ -19,6 +19,15 @@ trait AsyncEffect[F[*]] extends Effect[F]:
   def interruptible[A](body: => A): F[A]
 
   def blocking[A](body: => A): F[A] = uncancelable(interruptible(body))
+
+  def timeout[A](fa: F[A], limit: FiniteDuration): F[A] =
+    timeoutTo(fa, limit)(raiseError(TimeoutException(s"not finished in $limit")))
+
+  def timeoutTo[A](fa: F[A], limit: FiniteDuration)(fallback: => F[A]): F[A] =
+    flatMap(race(fa, sleep(limit))) {
+      case Left(value) => pure(value)
+      case Right(())   => fallback
+    }
 
 object AsyncEffect:
   inline def apply[F[*]](using F: AsyncEffect[F]): F.type = F

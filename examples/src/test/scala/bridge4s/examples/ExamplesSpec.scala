@@ -1,6 +1,7 @@
 package bridge4s.examples
 
 import java.nio.file.{Files, Path}
+import java.nio.channels.OverlappingFileLockException
 import java.util.concurrent.atomic.AtomicInteger
 
 import scala.util.Using
@@ -13,9 +14,10 @@ import org.scalatest.wordspec.AnyWordSpec
 import cats.effect.unsafe.implicits.global
 import org.scalatest.matchers.should.Matchers
 
-import bridge4s.Direct
+import bridge4s.{AsyncEffect, Direct}
 
 import bridge4s.OxInstances.given
+import bridge4s.CatsInstances.given
 
 final class ExamplesSpec extends AnyWordSpec, Matchers:
   "The README" should {
@@ -48,6 +50,28 @@ final class ExamplesSpec extends AnyWordSpec, Matchers:
     "give up with the last error" in {
       val failed = RuntimeException("never")
       intercept[RuntimeException](supervised(Retry[Direct](attempts = 2, pause = 1.milli)[Int](throw failed))) shouldBe failed
+    }
+  }
+
+  "Exclusive" should {
+    "run an action under the lock of a file, and give the lock back" in {
+      val file = Files.createTempFile("bridge4s", ".lock")
+      try
+        val exclusive = Exclusive[IO](file, limit = 5.seconds)
+        exclusive(IO.pure(1)).unsafeRunSync() shouldBe 1
+        exclusive(exclusive(IO.pure(2))).attempt.unsafeRunSync().left.map(_.getClass) shouldBe Left(classOf[OverlappingFileLockException])
+        supervised(Exclusive[Direct](file, limit = 5.seconds)(3)) shouldBe 3
+      finally Files.delete(file)
+    }
+  }
+
+  "NoWaiting" should {
+    "move its clock where a sleep would wait" in {
+      val F       = NoWaiting[IO](AsyncEffect[IO])
+      val calls   = AtomicInteger(0)
+      val load    = IO(if calls.incrementAndGet() < 3 then throw RuntimeException("not yet") else "page")
+      val program = F.flatMap(Retry[IO](attempts = 3, pause = 1.hour)(using F)(load))(_ => F.monotonic)
+      program.unsafeRunSync() shouldBe 2.hours
     }
   }
 

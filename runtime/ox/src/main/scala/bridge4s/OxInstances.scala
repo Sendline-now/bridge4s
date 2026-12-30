@@ -47,7 +47,7 @@ private object OxEffect extends AsyncEffect[Direct]:
       case Right(value) => value
       case Left(error)  => f(error)
 
-  override def tailRecM[A, B](initial: A)(f: A => Direct[Either[A, B]]): Direct[B] =
+  def tailRecM[A, B](initial: A)(f: A => Direct[Either[A, B]]): Direct[B] =
     val slice = TimeSlice()
 
     @tailrec
@@ -77,6 +77,15 @@ private object OxEffect extends AsyncEffect[Direct]:
           throw error
     uncancelable(runFinalizer(ExitCase.Succeeded, finalizer))
     result
+
+  override def onError[A](fa: Direct[A])(f: Throwable => Direct[Unit]): Direct[A] =
+    try fa
+    catch
+      case error: Throwable =>
+        exitCaseOf(error) match
+          case errored: ExitCase.Errored              => uncancelable(runFinalizer(errored, _ => f(error)))
+          case ExitCase.Succeeded | ExitCase.Canceled => ()
+        throw error
 
   def bracketCase[A, B](acquire: Direct[A])(use: A => Direct[B])(release: (A, ExitCase) => Direct[Unit]): Direct[B] =
     val resource = shielded(acquire)

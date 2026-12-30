@@ -11,17 +11,17 @@ import cats.effect.kernel.{Async, Outcome, Sync}
 import bridge4s.internal.FutureFailure
 
 private sealed class SyncEffect[F[*]](using F: Sync[F]) extends Effect[F]:
-  def pure[A](a: A): F[A]                                                = F.pure(a)
-  def delay[A](a: => A): F[A]                                            = F.delay(a)
-  def map[A, B](fa: F[A])(f: A => B): F[B]                               = F.map(fa)(f)
-  def flatMap[A, B](fa: F[A])(f: A => F[B]): F[B]                        = F.flatMap(fa)(f)
-  def raiseError[A](error: Throwable): F[A]                              = F.raiseError(error)
-  def handleErrorWith[A](fa: F[A])(f: Throwable => F[A]): F[A]           = F.handleErrorWith(fa)(f)
-  override def suspend[A](fa: => F[A]): F[A]                             = F.defer(fa)
-  override def attempt[A](fa: F[A]): F[Either[Throwable, A]]             = F.attempt(fa)
-  override def monotonic: F[FiniteDuration]                              = F.monotonic
-  override def realTime: F[Instant]                                      = F.realTimeInstant
-  override def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] = F.defer(F.tailRecM(initial)(f))
+  def pure[A](a: A): F[A]                                       = F.pure(a)
+  def delay[A](a: => A): F[A]                                   = F.delay(a)
+  def map[A, B](fa: F[A])(f: A => B): F[B]                      = F.map(fa)(f)
+  def flatMap[A, B](fa: F[A])(f: A => F[B]): F[B]               = F.flatMap(fa)(f)
+  def raiseError[A](error: Throwable): F[A]                     = F.raiseError(error)
+  def handleErrorWith[A](fa: F[A])(f: Throwable => F[A]): F[A]  = F.handleErrorWith(fa)(f)
+  override def suspend[A](fa: => F[A]): F[A]                    = F.defer(fa)
+  override def attempt[A](fa: F[A]): F[Either[Throwable, A]]    = F.attempt(fa)
+  override def monotonic: F[FiniteDuration]                     = F.monotonic
+  override def realTime: F[Instant]                             = F.realTimeInstant
+  def tailRecM[A, B](initial: A)(f: A => F[Either[A, B]]): F[B] = F.defer(F.tailRecM(initial)(f))
 
   def guaranteeCase[A](fa: F[A])(finalizer: ExitCase => F[Unit]): F[A] =
     F.guaranteeCase(fa)(finalizing(_, finalizer))

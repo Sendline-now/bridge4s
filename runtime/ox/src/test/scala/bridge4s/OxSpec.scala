@@ -10,7 +10,8 @@ import bridge4s.OxInstances.given
 import bridge4s.behavior.StreamBehavior
 
 final class OxSpec extends StreamBehavior[Direct, DirectFlow]:
-  override protected val steps: Int = 1000000
+  override protected val steps: Int                     = 1000000
+  override protected val cancelsByInterrupting: Boolean = true
 
   protected def run[A](fa: Direct[A]): Future[A] =
     val promise = Promise[A]()

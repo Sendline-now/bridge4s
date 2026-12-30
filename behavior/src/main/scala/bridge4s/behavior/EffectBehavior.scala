@@ -16,10 +16,6 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
 
   protected val steps: Int = 200000
 
-  extension [A](fa: F[A])
-    protected def map[B](f: A => B): F[B]        = F.map(fa)(f)
-    protected def flatMap[B](f: A => F[B]): F[B] = F.flatMap(fa)(f)
-
   protected final class Boom(name: String = "boom") extends RuntimeException(name)
 
   protected def failsWith[A](fa: F[A], error: Throwable): Future[Assertion] =
@@ -63,13 +59,15 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
     }
 
     "raise what a function given to it throws" in {
-      val boom = Boom()
+      val boom      = Boom()
+      val unmatched = MatchError("a handler that is not total")
       for
         _ <- failsWith(F.delay(throw boom), boom)
         _ <- failsWith(F.suspend(throw boom), boom)
         _ <- failsWith(F.map(F.pure(1))(_ => throw boom), boom)
         _ <- failsWith(F.flatMap(F.pure(1))(_ => throw boom), boom)
         _ <- failsWith(F.handleErrorWith(F.raiseError[Int](Boom("first")))(_ => throw boom), boom)
+        _ <- failsWith(F.handleErrorWith(F.raiseError[Int](Boom("first")))(_ => throw unmatched), unmatched)
         _ <- failsWith(F.bracketCase(F.pure(1))(_ => throw boom)((_, _) => F.unit), boom)
         _ <- failsWith(F.tailRecM[Int, Int](1)(_ => throw boom), boom)
         r <- failsWith(F.fromEither(Left(boom)), boom)
@@ -80,6 +78,20 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
       for
         recovered <- run(F.handleErrorWith(F.raiseError[Int](Boom()))(_ => F.pure(2)))
         untouched <- run(F.handleErrorWith(F.pure(1))(_ => F.pure(2)))
+      yield (recovered, untouched) shouldBe (2, 1)
+    }
+
+    "recover with a partial function from the errors it covers, and keep the others" in {
+      val boom  = Boom()
+      val other = IllegalStateException("other")
+
+      def recovering(fa: F[Int]): F[Int] = F.recoverWith(fa) { case _: IllegalStateException => F.pure(2) }
+
+      for
+        recovered <- run(recovering(F.raiseError(other)))
+        untouched <- run(recovering(F.pure(1)))
+        _         <- failsWith(recovering(F.raiseError(boom)), boom)
+        _         <- failsWith(F.recoverWith(F.raiseError[Int](other)) { case _: IllegalStateException => throw boom }, boom)
       yield (recovered, untouched) shouldBe (2, 1)
     }
 
@@ -136,14 +148,19 @@ abstract class EffectBehavior[F[*]](using F: Effect[F]) extends AsyncWordSpec, M
         released.get shouldBe List((3, ExitCase.Errored(boom)), (2, ExitCase.Errored(boom)), (1, ExitCase.Succeeded))
     }
 
-    "call onError only for an error" in {
-      val boom = Boom()
-      val seen = AtomicReference(List.empty[Throwable])
-      val note = (error: Throwable) => F.delay(seen.updateAndGet(error :: _): Unit)
+    "call onError only for an error, and add what it raises to that error" in {
+      val boom   = Boom()
+      val broken = Boom("finalizer")
+      val seen   = AtomicReference(List.empty[Throwable])
+      val note   = (error: Throwable) => F.delay(seen.updateAndGet(error :: _): Unit)
       for
-        _ <- run(F.onError(F.pure(1))(note))
-        _ <- failsWith(F.onError(F.raiseError(boom))(note), boom)
-      yield seen.get shouldBe List(boom)
+        value <- run(F.onError(F.pure(1))(note))
+        _     <- failsWith(F.onError(F.raiseError(boom))(note), boom)
+        _     <- failsWith(F.onError(F.raiseError(boom))(_ => F.raiseError(broken)), boom)
+      yield
+        value shouldBe 1
+        seen.get shouldBe List(boom)
+        boom.getSuppressed.toList shouldBe List(broken)
     }
 
     "loop without growing the stack" in {

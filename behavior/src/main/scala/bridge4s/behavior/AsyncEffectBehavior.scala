@@ -1,15 +1,22 @@
 package bridge4s.behavior
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
-import java.util.concurrent.{CancellationException, CompletableFuture, CompletionException, CountDownLatch, TimeUnit}
+import java.util.concurrent.{CancellationException, CompletableFuture, CompletionException, CountDownLatch, TimeUnit, TimeoutException}
 
 import scala.concurrent.duration.*
 
+import org.scalatest.compatible.Assertion
+
+import bridge4s.syntax.*
 import bridge4s.{AsyncEffect, ExitCase, Fiber}
 
 abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends EffectBehavior[F]:
 
   protected val stopsWhereUncancelableEnds: Boolean = true
+  protected val interruptsOnce: Boolean             = true
+  protected val cancelsByInterrupting: Boolean      = false
+
+  protected def interruptibleMayCancelItself: Boolean = cancelsByInterrupting
 
   protected def eventually(condition: => Boolean): F[Unit] =
     F.tailRecM(1000) { left =>
@@ -54,6 +61,15 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
                        after  <- F.monotonic
                      yield after - before)
       yield elapsed should be >= 45.millis
+    }
+
+    "sleep for a duration shorter than a millisecond" in {
+      for elapsed <- run(for
+                       before <- F.monotonic
+                       _      <- F.foreach(1 to 40)(_ => F.sleep(500.micros))
+                       after  <- F.monotonic
+                     yield after - before)
+      yield elapsed should be >= 18.millis
     }
 
     "not sleep for a duration of zero or less" in {
@@ -437,6 +453,71 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
         future.isCancelled shouldBe true
     }
 
+    "drop the error of a finalizer that fails after a cancellation" in {
+      val began     = AtomicInteger(0)
+      val finalized = AtomicReference(List.empty[ExitCase])
+      val waiting   = F.guaranteeCase(F.delay(began.incrementAndGet()).flatMap(_ => F.sleep(1.minute))) { exitCase =>
+        finalized.updateAndGet(exitCase :: _): Unit
+        F.raiseError(Boom("finalizer"))
+      }
+      for joined <- run(for
+                      fiber  <- F.start(waiting)
+                      _      <- eventually(began.get == 1)
+                      _      <- fiber.cancel
+                      joined <- F.attempt(fiber.join)
+                    yield joined)
+      yield
+        finalized.get shouldBe List(ExitCase.Canceled)
+        joined.left.map(_.getClass) shouldBe Left(classOf[CancellationException])
+    }
+
+    "return in time, or stop at a timeout and wait for the finalizers" in {
+      val finalized = AtomicReference(List.empty[ExitCase])
+      val slow      = F.guaranteeCase(F.map(F.sleep(1.minute))(_ => 1)) { exitCase =>
+        F.map(F.sleep(50.millis))(_ => finalized.updateAndGet(exitCase :: _): Unit)
+      }
+      val boom      = Boom()
+      for
+        inTime   <- run(F.timeout(F.pure(1), 1.minute))
+        late     <- run(F.attempt(F.timeout(slow, 20.millis)))
+        fallback <- run(F.timeoutTo(slow, 20.millis)(F.pure(2)))
+        _        <- failsWith(F.timeout(F.raiseError[Int](boom), 1.minute), boom)
+      yield
+        (inTime, fallback) shouldBe (1, 2)
+        late.left.map(_.getClass) shouldBe Left(classOf[TimeoutException])
+        finalized.get shouldBe List(ExitCase.Canceled, ExitCase.Canceled)
+    }
+
+    "wait at a timeout for an acquisition that is under way" in {
+      val released = AtomicInteger(0)
+      val opening  = F.bracket(F.sleep(200.millis))(_ => F.sleep(1.minute))(_ => F.delay(released.incrementAndGet(): Unit))
+      for (elapsed, late) <- run(for
+                               before <- F.monotonic
+                               late   <- F.attempt(F.timeout(opening, 10.millis))
+                               after  <- F.monotonic
+                             yield (after - before, late))
+      yield
+        late.isLeft shouldBe true
+        elapsed should be >= 190.millis
+        released.get shouldBe 1
+    }
+
+    "leave a shared future to the others when it waits for a copy" in {
+      val shared = CompletableFuture[Int]()
+      val began  = AtomicInteger(0)
+      for value <- run(for
+                     fiber <- F.start(F.fromCompletableFuture {
+                                began.incrementAndGet(): Unit
+                                shared.copy()
+                              })
+                     _     <- eventually(began.get == 1)
+                     _     <- fiber.cancel
+                     _     <- F.delay(shared.complete(1))
+                     value <- F.fromCompletableFuture(shared.copy())
+                   yield value)
+      yield value shouldBe 1
+    }
+
     "make a blocking call when it runs, and take its value and its error" in {
       val boom    = Boom()
       val wrapped = CompletionException(boom)
@@ -474,6 +555,55 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
                  _     <- fiber.cancel
                yield ())
       yield steps.get.reverse shouldBe List("interrupted", "Canceled")
+    }
+
+    "interrupt a canceled call once, or until it ends" in {
+      val began   = AtomicInteger(0)
+      val cleaned = AtomicBoolean(false)
+      val call    = F.interruptible {
+        began.incrementAndGet(): Unit
+        try Thread.sleep(60000)
+        catch
+          case error: InterruptedException =>
+            Thread.sleep(200)
+            cleaned.set(true)
+            throw error
+      }
+      for _ <- run(for
+                 fiber <- F.start(call)
+                 _     <- eventually(began.get == 1)
+                 _     <- fiber.cancel
+               yield ())
+      yield cleaned.get shouldBe interruptsOnce
+    }
+
+    "take an InterruptedException of its own for an error, unless the runtime cancels with it" in {
+      val own = InterruptedException("own")
+
+      def ending(fa: F[Int]): F[(ExitCase, Throwable)] =
+        F.suspend {
+          val seen = AtomicReference[ExitCase](ExitCase.Succeeded)
+          for
+            fiber  <- F.start(F.guaranteeCase(fa)(exitCase => F.delay(seen.set(exitCase))))
+            joined <- F.attempt(fiber.join)
+          yield (seen.get, joined.left.getOrElse(Boom("a value")))
+        }
+
+      def check(ended: (ExitCase, Throwable), canceled: Boolean): Assertion =
+        if canceled
+        then
+          ended._1 shouldBe ExitCase.Canceled
+          ended._2 shouldBe a[CancellationException]
+        else ended shouldBe (ExitCase.Errored(own), own)
+
+      for
+        delayed     <- run(ending(F.delay(throw own)))
+        blocked     <- run(ending(F.blocking(throw own)))
+        interrupted <- run(ending(F.interruptible(throw own)))
+      yield
+        check(delayed, cancelsByInterrupting)
+        check(blocked, cancelsByInterrupting)
+        check(interrupted, interruptibleMayCancelItself)
     }
 
     "wait for a blocking call that is canceled, without interrupting it" in {
