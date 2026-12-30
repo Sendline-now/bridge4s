@@ -33,7 +33,8 @@ No differences from the guides.
 `Direct[A]` is plain code that needs an `Ox` scope, so there is no effect value: passing it to `map` runs it.
 
 * Loop with `tailRecM`, `foreach` or `forever`, not with recursion.
-* A fiber ends with the scope that started it. Run a `DirectFlow` inside the scope it was made in.
+* A fiber ends with the scope that started it. One from `startDetached` has a scope of its own and runs until it is done or
+  canceled. It does not see fork locals. Run a `DirectFlow` inside the scope it was made in.
 * `break` and `.ok()` leave a block with an exception. `attempt` and `handleErrorWith` catch it, and a finalizer sees
   `ExitCase.Errored`.
 * An `InterruptedException` counts as a cancellation, as on `rapid`.

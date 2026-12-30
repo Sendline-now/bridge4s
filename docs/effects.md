@@ -25,6 +25,7 @@ Ask for `Effect[F]` when it is enough. On `cats-effect` it needs only `Sync`, wh
 | `timeout`, `timeoutTo` | cancel what takes too long, then fail or run something else |
 | `race` | return the first result and cancel the other side |
 | `start` | run in the background; the `Fiber` has `join` and `cancel` |
+| `startDetached` | the same, for work that has to outlive the caller, such as a request that several callers wait for |
 | `fromCompletableFuture` | wait for a Java future |
 | `interruptible`, `blocking` | call code that blocks its thread |
 | `uncancelable` | finish even when canceled |

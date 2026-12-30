@@ -148,6 +148,36 @@ abstract class AsyncEffectBehavior[F[*]](using F: AsyncEffect[F]) extends Effect
       yield joined.left.map(_.getClass) shouldBe Left(classOf[CancellationException])
     }
 
+    "keep a detached fiber running after the effect that started it" in {
+      val finished = AtomicReference(List.empty[String])
+      val slow     = F.map(F.sleep(200.millis))(_ => note(finished, "slow"))
+      for
+        fiber <- run(F.startDetached(slow))
+        _     <- run(eventually(finished.get.nonEmpty))
+        _     <- run(fiber.join)
+      yield finished.get shouldBe List("slow")
+    }
+
+    "join, fail and cancel a detached fiber like any other, with the fibers it started still at work" in {
+      val steps  = AtomicReference(List.empty[String])
+      val boom   = IllegalStateException("boom")
+      val never  = F.sleep(1.hour)
+      val worker = F.guarantee(F.map(F.sleep(200.millis))(_ => note(steps, "worker done")))(F.unit)
+      val ending = F.flatMap(F.start(worker))(fiber => F.guarantee(F.flatMap(F.delay(note(steps, "running")))(_ => never))(fiber.join))
+      run {
+        for
+          joined   <- F.flatMap(F.startDetached(F.pure(42)))(_.join)
+          failed   <- F.flatMap(F.startDetached(F.raiseError[Int](boom)))(fiber => F.attempt(fiber.join))
+          fiber    <- F.startDetached(ending)
+          _        <- eventually(steps.get.nonEmpty)
+          _        <- fiber.cancel
+          canceled <- F.attempt(fiber.join)
+        yield
+          (joined, failed, steps.get.reverse) shouldBe (42, Left(boom), List("running", "worker done"))
+          canceled.left.map(_.getClass) shouldBe Left(classOf[CancellationException])
+      }
+    }
+
     "wait for the finalizers when it cancels a fiber" in {
       val seen = AtomicReference(List.empty[ExitCase])
       for _ <- run(for

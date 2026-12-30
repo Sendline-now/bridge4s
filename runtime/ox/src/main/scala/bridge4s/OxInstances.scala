@@ -1,14 +1,14 @@
 package bridge4s
 
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.{CancellationException, CompletableFuture, ExecutionException}
+import java.util.concurrent.{CancellationException, CompletableFuture, CountDownLatch, ExecutionException}
 
 import scala.annotation.tailrec
 import scala.util.control.{ControlThrowable, NonFatal}
 import scala.concurrent.duration.{Duration, FiniteDuration}
 
 import ox.flow.Flow
-import ox.{Ox, checkInterrupt, forkCancellable, forkUnsupervised, raceResult, unsupervised}
+import ox.{Ox, checkInterrupt, forkCancellable, forkUnsupervised, raceResult, supervised, unsupervised}
 
 import bridge4s.streams.{StreamBridge, Streamable}
 import bridge4s.internal.{AnyStreamable, ChunkFold, FutureFailure, TimeSlice}
@@ -96,15 +96,42 @@ private object OxEffect extends AsyncEffect[Direct]:
 
   def start[A](fa: Direct[A]): Direct[Fiber[Direct, A]] =
     val fork = forkCancellable(fa)
+    fiber(fork.joinEither())(fork.cancelNow())
+
+  override def startDetached[A](fa: Direct[A]): Direct[Fiber[Direct, A]] =
+    val leaving = CountDownLatch(1)
+    val ended   = CompletableFuture[Either[Throwable, A]]()
+
+    def inScopeOfItsOwn(): Either[Throwable, A] =
+      supervised {
+        val fork = forkCancellable {
+          try fa
+          finally leaving.countDown()
+        }
+        leaving.await()
+        fork.cancelNow()
+        fork.joinEither()
+      }
+
+    Thread.startVirtualThread { () =>
+      val outcome =
+        try inScopeOfItsOwn()
+        catch case error: Throwable => Left(error)
+      ended.complete(outcome): Unit
+    }: Unit
+    fiber(ended.get())(leaving.countDown())
+  end startDetached
+
+  private def fiber[A](outcome: => Either[Throwable, A])(leave: => Unit): Fiber[Direct, A] =
     new Fiber[Direct, A]:
       def join: Direct[A]      =
-        fork.joinEither() match
+        outcome match
           case Right(value)                  => value
           case Left(_: InterruptedException) => throw CancellationException("the fiber was canceled")
           case Left(error)                   => throw error
       def cancel: Direct[Unit] =
-        fork.cancelNow()
-        fork.joinEither(): Unit
+        leave
+        outcome: Unit
 
   def exitCaseOf(error: Throwable): ExitCase =
     error match

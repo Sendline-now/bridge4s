@@ -5,7 +5,7 @@ import Dependencies.Versions
 
 lazy val requiredJdk = 25
 
-lazy val binaryCompatibleWith = Set.empty[String]
+lazy val binaryCompatibleWith = Set("1.0.0")
 
 lazy val checkedJdk: Int = {
   val running = sys.props.getOrElse("java.specification.version", "unknown")
@@ -67,7 +67,7 @@ lazy val commonSettings = testJvmSettings ++ Seq(
   organizationHomepage   := Some(uri("https://oss.sendline.now/")),
   homepage               := Some(uri("https://oss.sendline.now/bridge4s/")),
   description            := "One interface for cats-effect, ZIO, Kyo, rapid and ox",
-  version                := "1.0.0",
+  version                := "1.0.1",
   versionScheme          := Some("early-semver"),
   scalaVersion           := Versions.scala3,
   parallelExecution      := true,

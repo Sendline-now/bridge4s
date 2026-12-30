@@ -18,6 +18,7 @@ open class DelegatingEffect[F[*]](underlying: AsyncEffect[F]) extends AsyncEffec
   def start[A](fa: F[A]): F[Fiber[F, A]]                              = underlying.start(fa)
   def uncancelable[A](fa: F[A]): F[A]                                 = underlying.uncancelable(fa)
   def interruptible[A](body: => A): F[A]                              = underlying.interruptible(body)
+  override def startDetached[A](fa: F[A]): F[Fiber[F, A]]             = underlying.startDetached(fa)
   override def blocking[A](body: => A): F[A]                          = underlying.blocking(body)
 
   def guaranteeCase[A](fa: F[A])(finalizer: ExitCase => F[Unit]): F[A] = underlying.guaranteeCase(fa)(finalizer)

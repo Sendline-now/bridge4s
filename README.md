@@ -31,7 +31,7 @@ If bridge4s saves you time, a ⭐ on GitHub helps other Scala developers find it
 A library depends on the core:
 
 ```scala
-libraryDependencies += "now.sendline" %% "bridge4s-core" % "1.0.0"
+libraryDependencies += "now.sendline" %% "bridge4s-core" % "1.0.1"
 ```
 
 It takes `F` from its user:
