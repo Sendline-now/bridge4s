@@ -8,7 +8,7 @@ object Dependencies {
 
     val catsEffect = "3.7.2"
     val fs2        = "3.16.0"
-    val zio        = "2.1.28"
+    val zio        = "2.2.0"
     val kyo        = "1.0.0-RC7"
     val rapid      = "2.10.0"
     val ox         = "1.1.3"

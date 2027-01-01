@@ -21,8 +21,8 @@ These are the lowest versions an application gets, since the modules bring them.
 | `bridge4s-core` | none |
 | `bridge4s-cats` | `cats-effect-kernel` 3.7.2 |
 | `bridge4s-fs2` | `fs2-core` 3.16.0 |
-| `bridge4s-zio` | `zio` 2.1.28 |
-| `bridge4s-zio-streams` | `zio-streams` 2.1.28 |
+| `bridge4s-zio` | `zio` 2.2.0 |
+| `bridge4s-zio-streams` | `zio-streams` 2.2.0 |
 | `bridge4s-kyo` | `kyo-core` 1.0.0-RC7 |
 | `bridge4s-rapid` | `rapid-core` 2.10.0 |
 | `bridge4s-ox` | `ox` core 1.1.3 |
