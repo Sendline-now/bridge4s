@@ -2,6 +2,10 @@
 
 [Back to the README](README.md)
 
+## Unreleased
+
+- ZIO 2.2.0.
+
 ## 1.0.1
 
 - `startDetached` starts a fiber that outlives its caller. It is the same as `start` on every runtime but `ox`, where a
