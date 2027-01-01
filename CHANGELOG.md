@@ -2,9 +2,10 @@
 
 [Back to the README](README.md)
 
-## Unreleased
+## 1.0.2
 
-- ZIO 2.2.0.
+- ZIO 2.2.0. Some of its operators behave differently from 2.1: see its
+  [release notes](https://github.com/zio/zio/releases/tag/v2.2.0).
 
 ## 1.0.1
 
